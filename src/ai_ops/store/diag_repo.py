@@ -70,6 +70,33 @@ def _realtime_cond():
             "OR SUBSTR(source, 1, 7) = 'iquant_')")
 
 
+# ---- 业务条线（一级分类）：按来源归属 ----
+# 贵金属（Dimple）：7 个历史来源 + 所有 dimple_ 前缀实时来源；
+# 固收（iQuant）：所有 iquant_ 前缀实时来源。
+# source 为空的早期手工/测试数据不纳入任何条线，仅在"总"视图出现，
+# 避免把测试噪音误算到具体业务。
+LINE_ALL = "all"
+LINE_METAL = "metal"
+LINE_FICC = "ficc"
+VALID_LINES = (LINE_ALL, LINE_METAL, LINE_FICC)
+
+METAL_HISTORY_SOURCES = (
+    "ftr_err", "quote_err", "alarm", "quote_alarm",
+    "rule_alarm", "data_check", "flow_control",
+)
+
+
+def line_filter_cond(line):
+    """返回业务条线对应的 SQL 片段；all/空/未知返回 None（不加过滤）。"""
+    if line == LINE_METAL:
+        in_list = ", ".join("'%s'" % s for s in METAL_HISTORY_SOURCES)
+        return ("(SUBSTR(source, 1, 7) = 'dimple_' OR source IN (%s))"
+                % in_list)
+    if line == LINE_FICC:
+        return "SUBSTR(source, 1, 7) = 'iquant_'"
+    return None
+
+
 def _json_default(o):
     """JSON 兜底：GaussDB NUMERIC 返回 Decimal，时间字段返回 datetime/date。"""
     if isinstance(o, Decimal):
@@ -217,13 +244,14 @@ def _rows_to_dicts(cols, rows):
 def list_logs(table=None, source=None, diag_class=None, diag_type=None,
               annot_status=None, start_date=None, end_date=None,
               offset=0, limit=50, exclude_business=False, dimple_only=False,
-              realtime_only=False):
+              realtime_only=False, line=None):
     """按条件分页查询历史诊断（按业务日期倒序，最新在前），返回 {total, items}。
 
     exclude_business=True：叠加"仅真实异常"过滤，排除业务数据与未超限记录。
     dimple_only=True：仅查询 Dimple 来源（保留向后兼容）。
     realtime_only=True：查询全部实时监控来源（Dimple 或 iQuant），供统一实时页使用，
     避免手工/历史巡检记录混入。
+    line：业务条线一级分类（metal 贵金属 / ficc 固收 / all 全部），与其他条件叠加。
     历史页开关默认均为 False，可查看全部落库记录。
     """
     table = table or load_table()
@@ -234,6 +262,9 @@ def list_logs(table=None, source=None, diag_class=None, diag_type=None,
         where.append(_realtime_cond())
     if exclude_business:
         where.append(_anomaly_cond())
+    line_cond = line_filter_cond(line)
+    if line_cond:
+        where.append(line_cond)
 
     def add(cond, name, value):
         key = name
@@ -299,15 +330,19 @@ def update_annotation(log_id, annot_status, correct_answer, annotator, table=Non
     return connection.execute_write(sql, params, table)
 
 
-def stats(table=None, start_date=None, end_date=None, top_n=10):
+def stats(table=None, start_date=None, end_date=None, top_n=10, line=None):
     """聚合统计：总量、按日趋势、高频类型 TOP、分类分布、升级/异常率、标注量。
 
     所有查询在同一连接的只读事务中执行，保证各口径属于同一快照，
     避免并发写入导致分类合计与 total 不一致、异常率越界。
+    line：业务条线一级分类（metal 贵金属 / ficc 固收 / all 全部），与日期条件叠加。
     """
     table = table or load_table()
     # 基础条件始终包含"仅真实异常"过滤，业务数据不进任何统计口径。
     where, params = [_anomaly_cond()], {}
+    line_cond = line_filter_cond(line)
+    if line_cond:
+        where.append(line_cond)
     if start_date:
         where.append("business_date >= :start_date")
         params["start_date"] = start_date

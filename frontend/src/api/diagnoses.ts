@@ -1,6 +1,7 @@
 import { http } from './client'
 import type { AxiosRequestConfig } from 'axios'
 import type {
+  BusinessLine,
   DiagListResponse,
   DiagLogItem,
   DiagStats,
@@ -17,6 +18,7 @@ export interface DiagListParams {
   anomaly_only?: boolean
   dimple_only?: boolean
   realtime_only?: boolean
+  line?: BusinessLine
   offset?: number
   limit?: number
 }
@@ -24,10 +26,11 @@ export interface DiagListParams {
 export function getDiagnosisStats(
   startDate?: string,
   endDate?: string,
+  line: BusinessLine = 'all',
 ): Promise<DiagStats> {
   return http
     .get<DiagStats>('/v1/diagnoses/stats', {
-      params: { start_date: startDate, end_date: endDate },
+      params: { start_date: startDate, end_date: endDate, line },
     })
     .then((res) => res.data)
 }

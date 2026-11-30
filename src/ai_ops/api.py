@@ -11,6 +11,7 @@
 import json
 from contextlib import asynccontextmanager
 from datetime import datetime
+from typing import Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
@@ -298,12 +299,16 @@ def _store_unavailable(e):
 
 @app.get("/v1/diagnoses/stats")
 def diagnosis_stats(request: Request, start_date: str | None = None,
-                    end_date: str | None = None, top_n: int = 10):
-    """聚合统计：按日趋势、高频类型 TOP、分类分布、升级/异常率、标注量。"""
+                    end_date: str | None = None, top_n: int = 10,
+                    line: Literal["all", "metal", "ficc"] = "all"):
+    """聚合统计：按日趋势、高频类型 TOP、分类分布、升级/异常率、标注量。
+
+    line：业务条线一级分类（all 全部 / metal 贵金属 / ficc 固收）。
+    """
     try:
         return diag_repo.stats(
             start_date=start_date, end_date=end_date,
-            top_n=max(1, min(top_n, 50)))
+            top_n=max(1, min(top_n, 50)), line=line)
     except HTTPException:
         raise
     except Exception as e:  # noqa: BLE001
@@ -317,13 +322,15 @@ def diagnosis_list(request: Request, source: str | None = None,
                    start_date: str | None = None, end_date: str | None = None,
                    anomaly_only: bool = False, dimple_only: bool = False,
                    realtime_only: bool = False,
+                   line: Literal["all", "metal", "ficc"] = "all",
                    offset: int = 0, limit: int = 50):
-    """分页查询历史诊断（支持来源/类型/分类/标注/日期筛选）。
+    """分页查询历史诊断（支持来源/类型/分类/标注/日期/条线筛选）。
 
     anomaly_only=True：只返回真实异常（排除行情/持仓/资金等业务数据）。
     dimple_only=True：仅返回 Dimple 来源（向后兼容）。
     realtime_only=True：返回全部实时监控来源（Dimple 或 iQuant），供统一实时页使用；
     历史页均不传，默认查看全部。
+    line：业务条线一级分类（all 全部 / metal 贵金属 / ficc 固收）。
     """
     try:
         return diag_repo.list_logs(
@@ -332,7 +339,7 @@ def diagnosis_list(request: Request, source: str | None = None,
             end_date=end_date, offset=max(0, offset),
             limit=max(1, min(limit, 200)),
             exclude_business=anomaly_only, dimple_only=dimple_only,
-            realtime_only=realtime_only)
+            realtime_only=realtime_only, line=line)
     except HTTPException:
         raise
     except Exception as e:  # noqa: BLE001
