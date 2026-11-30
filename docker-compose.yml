@@ -1,11 +1,11 @@
-# DIMPLE AIOps 诊断服务编排（私有化单机起步）
+# DIMPLE AIOps 诊断服务编排（内网单机部署）
 #
 # 用法：
-#   1. cp .env.example .env  并填写密钥（数据库口令 / LLM Key）
+#   1. 确认 .env 已填写密钥（数据库口令 / LLM Key）
 #   2. docker compose up -d --build
-#   3. 验证：curl http://127.0.0.1:8000/healthz
+#   3. 验证：curl http://127.0.0.1:18000/healthz
+#   网页入口：http://<服务器IP>:18081
 #
-# 多环境 profile：同一镜像 + 不同 .env 注入即可切换 dev/test/prod，
 # 配置优先级 = 环境变量（本文件注入）> 挂载的 config/*.yaml > 内置 example。
 services:
   aiops:
@@ -13,7 +13,7 @@ services:
     image: aiops:0.1.0
     container_name: aiops-diagnose
     ports:
-      - "8000:8000"
+      - "18000:8000"
     environment:
       # GaussDB 只读连接（密钥来自 .env，不入库、不进镜像）
       AIOPS_DB_HOST: ${AIOPS_DB_HOST:-db}
@@ -30,4 +30,17 @@ services:
       # 真实配置（含密钥）只挂载，不打进镜像
       - ./config:/app/config:ro
       - ./var/reports:/app/reports
+    restart: unless-stopped
+
+  # 前端：nginx 托管 Vue 构建产物 dist，并反向代理 /v1、/healthz 到后端
+  nginx:
+    image: nginx:alpine
+    container_name: aiops-nginx
+    ports:
+      - "18081:80"
+    volumes:
+      - ./frontend/dist:/usr/share/nginx/html:ro
+      - ./frontend/deploy/nginx.container.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - aiops
     restart: unless-stopped
