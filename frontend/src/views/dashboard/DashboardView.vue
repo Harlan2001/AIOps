@@ -19,7 +19,7 @@ import StatusTag from '@/components/StatusTag.vue'
 import { SOURCE_LABELS } from '@/constants/sources'
 import { formatBusinessDate, formatPercent } from '@/utils/diagnosis'
 import { diagnosisClassLabel, ruleTypeLabel } from '@/utils/label'
-import type { DiagLogItem, DiagStats, RulesResponse } from '@/types/contract'
+import type { BusinessLine, DiagLogItem, DiagStats, RulesResponse } from '@/types/contract'
 
 const router = useRouter()
 const rules = ref<RulesResponse | null>(null)
@@ -32,6 +32,12 @@ const recent = ref<DiagLogItem[]>([])
 const recentLoading = ref(false)
 const recentError = ref('')
 const lastUpdated = ref('')
+const line = ref<BusinessLine>('all')
+const lineOptions: Array<{ value: BusinessLine; label: string }> = [
+  { value: 'all', label: '总览' },
+  { value: 'metal', label: '贵金属' },
+  { value: 'ficc', label: '固收' },
+]
 const range = ref<'all' | '7' | '30' | 'custom'>('all')
 const customDates = ref<[string, string]>(['', ''])
 const dateError = ref('')
@@ -178,6 +184,10 @@ watch(range, (value) => {
   if (value !== 'custom') void loadData()
 })
 
+watch(line, () => {
+  void loadData()
+})
+
 function errorText(error: unknown, fallback: string) {
   return error instanceof ApiError ? `${fallback}：${error.message}` : fallback
 }
@@ -203,7 +213,9 @@ async function loadStats() {
   statsLoading.value = true
   statsError.value = ''
   try {
-    const response = await getDiagnosisStats(dateRange.value.start, dateRange.value.end)
+    const response = await getDiagnosisStats(
+      dateRange.value.start, dateRange.value.end, line.value,
+    )
     if (requestGeneration !== statsGeneration) return
     stats.value = response
     lastUpdated.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
@@ -224,6 +236,7 @@ async function loadRecent() {
   try {
     const response = await getDiagnoses({
       anomaly_only: true,
+      line: line.value,
       start_date: dateRange.value.start,
       end_date: dateRange.value.end,
       limit: 6,
@@ -281,6 +294,13 @@ function openHistory(id: number) {
 
     <section class="overview-filter surface-card" aria-label="总览筛选">
       <div class="range-controls">
+        <span class="filter-caption">业务条线</span>
+        <a-radio-group v-model:value="line" option-type="button" button-style="solid">
+          <a-radio-button v-for="opt in lineOptions" :key="opt.value" :value="opt.value">
+            {{ opt.label }}
+          </a-radio-button>
+        </a-radio-group>
+        <span class="filter-divider" aria-hidden="true"></span>
         <span class="filter-caption">统计范围</span>
         <a-radio-group v-model:value="range" option-type="button" button-style="solid">
           <a-radio-button value="all">全部</a-radio-button>
@@ -446,6 +466,12 @@ function openHistory(id: number) {
   color: var(--text-secondary);
   font-size: 13px;
   font-weight: 500;
+}
+
+.filter-divider {
+  width: 1px;
+  height: 22px;
+  background: var(--border-soft);
 }
 
 .refresh-info {

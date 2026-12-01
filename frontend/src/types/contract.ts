@@ -123,6 +123,9 @@ export interface RecordsResponse {
 
 // M2：历史诊断与统计
 
+// 业务条线一级分类：all 全部 / metal 贵金属 / ficc 固收
+export type BusinessLine = 'all' | 'metal' | 'ficc'
+
 export interface NameCount {
   key: string | null
   count: number
