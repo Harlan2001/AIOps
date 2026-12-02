@@ -1,0 +1,79 @@
+# iQuant 技术报错（运行日志）类型注册（运行时零模型）
+# 与 iquant_errors.yaml 的区别：前者是上游风控已判定的业务告警，本文件覆盖
+# 应用/基础设施层面的技术报错，证据来自日志里的异常类名与堆栈（确定性自带证据）。
+# 关键词取采集文本“技术报错：xxx”中稳定出现的中文短语，9 类互不重叠；
+# 未命中任何规则的异常不强行归类，按真实低置信度（0.4）处理并可升级 LLM，
+# 后续可按回流的异常在此补类型、在 runbooks/ 补对应 runbook。
+version: "1.0"
+types:
+  - id: iquant_log_npe
+    title: 应用空指针异常
+    severity: error
+    self_evidence: true
+    keywords: ["应用空指针异常"]
+    err_codes: []
+    runbook: rb_iquant_log_npe
+
+  - id: iquant_log_oom
+    title: 应用内存溢出
+    severity: error
+    self_evidence: true
+    keywords: ["应用内存溢出"]
+    err_codes: []
+    runbook: rb_iquant_log_oom
+
+  - id: iquant_log_class_cast
+    title: 类型转换异常
+    severity: error
+    self_evidence: true
+    keywords: ["类型转换异常"]
+    err_codes: []
+    runbook: rb_iquant_log_class_cast
+
+  - id: iquant_log_illegal_arg
+    title: 非法参数异常
+    severity: error
+    self_evidence: true
+    keywords: ["非法参数异常"]
+    err_codes: []
+    runbook: rb_iquant_log_illegal_arg
+
+  - id: iquant_log_timeout
+    title: 服务调用超时
+    severity: error
+    self_evidence: true
+    keywords: ["服务调用超时"]
+    err_codes: []
+    runbook: rb_iquant_log_timeout
+
+  - id: iquant_log_connect
+    title: 网络连接失败
+    severity: error
+    self_evidence: true
+    keywords: ["网络连接失败"]
+    err_codes: []
+    runbook: rb_iquant_log_connect
+
+  - id: iquant_log_db_pool
+    title: 数据库连接池失败
+    severity: error
+    self_evidence: true
+    keywords: ["数据库连接池失败"]
+    err_codes: []
+    runbook: rb_iquant_log_db_pool
+
+  - id: iquant_log_sql
+    title: 数据库SQL执行异常
+    severity: error
+    self_evidence: true
+    keywords: ["数据库SQL执行异常"]
+    err_codes: []
+    runbook: rb_iquant_log_sql
+
+  - id: iquant_log_downstream
+    title: 下游服务调用失败
+    severity: error
+    self_evidence: true
+    keywords: ["下游服务调用失败"]
+    err_codes: []
+    runbook: rb_iquant_log_downstream

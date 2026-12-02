@@ -1,0 +1,10 @@
+# iQuant 技术报错 runbook：类型转换异常
+id: rb_iquant_log_class_cast
+title: 类型转换异常
+steps: []
+default:
+  root: "类型转换异常：{exception}（业务日期 {trade_date}，线程 {thread}），对象实际类型与强制转换目标类型不匹配。"
+  action:
+    - "根据堆栈确认源类型与目标类型，修正错误的强制转换"
+    - "转换前增加类型判断（instanceof）或使用安全转换"
+    - "核对接口/序列化对象版本是否一致"

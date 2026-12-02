@@ -16,6 +16,7 @@ from apscheduler.triggers.cron import CronTrigger
 
 from ..dimple import collector as dimple_collector
 from ..iquant import collector as iquant_collector
+from ..iquant import log_collector as iquant_log_collector
 from . import inspector
 
 _logger = logging.getLogger("ai_ops.scheduler")
@@ -67,12 +68,28 @@ def _add_iquant_job(scheduler, svc):
         replace_existing=True)
 
 
+def _add_iquant_log_job(scheduler, svc):
+    cfg = iquant_log_collector.load_log_config()
+    scheduler.add_job(
+        func=iquant_log_collector.run_log_collection,
+        kwargs={"svc": svc},
+        trigger="interval",
+        minutes=int(cfg.get("interval_minutes") or 5),
+        max_instances=1,
+        coalesce=True,
+        id="iquant_log_realtime",
+        replace_existing=True)
+
+
 def build_scheduler(svc=None):
     """按配置创建（未启动的）调度器；所有任务都未启用时返回 None。"""
     inspection_on = bool(inspector.load_schedule().get("enabled", False))
     dimple_on = bool(dimple_collector.load_dimple_config().get("enabled", False))
     iquant_on = bool(iquant_collector.load_iquant_config().get("enabled", False))
-    if not inspection_on and not dimple_on and not iquant_on:
+    iquant_log_on = bool(
+        iquant_log_collector.load_log_config().get("enabled", False))
+    if not inspection_on and not dimple_on and not iquant_on \
+            and not iquant_log_on:
         return None
 
     scheduler = AsyncIOScheduler()
@@ -82,6 +99,8 @@ def build_scheduler(svc=None):
         _add_dimple_job(scheduler, svc)
     if iquant_on:
         _add_iquant_job(scheduler, svc)
+    if iquant_log_on:
+        _add_iquant_log_job(scheduler, svc)
     return scheduler
 
 

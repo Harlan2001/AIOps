@@ -1,0 +1,10 @@
+# iQuant 技术报错 runbook：服务调用超时
+id: rb_iquant_log_timeout
+title: 服务调用超时
+steps: []
+default:
+  root: "服务调用超时：{exception}（业务日期 {trade_date}，线程 {thread}），下游响应慢、网络抖动或超时阈值偏小。"
+  action:
+    - "确认被调服务是否慢节点或负载过高，核对其处理耗时"
+    - "检查网络链路与连接池，必要时调整超时与重试策略"
+    - "对持续超时的依赖做限流降级，避免线程堆积"

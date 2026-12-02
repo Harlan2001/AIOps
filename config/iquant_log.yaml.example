@@ -1,0 +1,37 @@
+# iQuant 技术报错日志采集配置（SSH 无 agent，拉模式，准实时）
+# 用法：复制本文件为 iquant_log.yaml，按需修改；该文件含口令，不入库，由部署方注入。
+#   copy config\iquant_log.yaml.example config\iquant_log.yaml
+# 也可用环境变量 AIOPS_IQUANT_LOG_* 覆盖（建议口令走环境变量，不写明文）。
+#
+# enabled：技术报错采集总开关。
+#   false（默认）：不启动日志采集，服务行为与现状一致；
+#   true ：FastAPI 启动时创建定时任务，按 interval_minutes 经 SFTP 拉取日志增量。
+enabled: false
+
+# 日志所在服务器与 SSH 登录信息（对应部署清单中的 fiims-risk 服务器）。
+host: "10.242.184.49"
+port: 22
+username: "admin"
+# 口令建议用环境变量 AIOPS_IQUANT_LOG_PASSWORD 注入，不在此留明文。
+password: ""
+# 私钥登录时填写密钥路径（与密码二选一，留空则用密码）。
+key_filename: ""
+
+# SSH 连接超时（秒）与拉取间隔（分钟）。
+timeout: 10
+interval_minutes: 5
+
+# 被监控服务名（用于文本渲染与指纹）。
+service_name: "fiims-risk"
+
+# 要采集的日志文件列表（按部署清单“日志路径”填写，可按需增删）。
+files:
+  - "/home/admin/app/ceres_fiims_risk/logs/risk/runtime.log"
+  - "/home/admin/app/ceres_fiims_risk/logs/application.log"
+
+# 采集的日志级别（logback 级别，通常只收 ERROR；需要 WARN 可加入）。
+include_levels:
+  - ERROR
+
+# 单轮单文件最大读取字节数（防止一次性读取过大文件）；未读完时下轮从断点继续。
+max_bytes_per_run: 2000000

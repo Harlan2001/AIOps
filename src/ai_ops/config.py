@@ -21,6 +21,7 @@ _ENV_PREFIX = {
     "schedule": "AIOPS_SCHEDULE_",
     "dimple": "AIOPS_DIMPLE_",
     "iquant": "AIOPS_IQUANT_",
+    "iquant_log": "AIOPS_IQUANT_LOG_",
 }
 
 # 允许被环境变量覆盖的字段（值为环境变量后缀，统一大写下划线）
@@ -48,12 +49,20 @@ _OVERRIDES = {
                "timeout": "TIMEOUT", "interval_minutes": "INTERVAL_MINUTES",
                "page_size": "PAGE_SIZE", "max_pages": "MAX_PAGES",
                "handle_closed": "HANDLE_CLOSED"},
+    # files/include_levels 为列表，通过 YAML 配置，不做环境变量覆盖；
+    # 敏感口令建议走环境变量 AIOPS_IQUANT_LOG_PASSWORD。
+    "iquant_log": {"enabled": "ENABLED", "host": "HOST", "port": "PORT",
+                   "username": "USERNAME", "password": "PASSWORD",
+                   "key_filename": "KEY_FILENAME", "timeout": "TIMEOUT",
+                   "interval_minutes": "INTERVAL_MINUTES",
+                   "service_name": "SERVICE_NAME",
+                   "max_bytes_per_run": "MAX_BYTES_PER_RUN"},
 }
 
 _BOOL = {"enabled", "execute_kb_sql", "allow_escalation", "handle_closed"}
 _INT = {"timeout", "top", "port", "interval_minutes",
         "lookback_days", "batch_size", "page_size",
-        "max_pages", "recent_keep"}
+        "max_pages", "recent_keep", "max_bytes_per_run"}
 
 
 def _coerce(key, value):

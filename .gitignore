@@ -5,6 +5,7 @@ config/kb.yaml
 config/db.yaml
 config/dimple.yaml
 config/iquant.yaml
+config/iquant_log.yaml
 config/store.yaml
 config/schedule.yaml
 config/store.yaml
