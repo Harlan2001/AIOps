@@ -1,0 +1,16 @@
+id: rb_iquant_log_mybatis_select_one_multiple_rows
+title: MyBatis 单条查询返回多行
+extra_params:
+  returned_rows:
+    regex: '(?m)TooManyResultsException: Expected one result \(or null\) to be returned by selectOne\(\), but found: (\d+)'
+    evidence_label: 实际返回行数
+steps: []
+finding:
+  pending:
+    - "确认实际 SQL、有效入参和命中记录，核对查询范围及映射唯一性。"
+  recovery:
+    - "经对应业务入口验证原查询返回预期记录，并覆盖重复键或空参数场景。"
+default:
+  root: "MyBatis 单条查询返回 {returned_rows} 条，超过调用预期。"
+  action:
+    - "从应用调用栈定位 Mapper 和业务入口，从同链路日志核对实际查询条件。有授权时核对命中行及业务键。"

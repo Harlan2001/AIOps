@@ -1,0 +1,19 @@
+# 55 环境 swap runtime.log，2026-12-02 14:42:03.684 +0800。
+# 现场堆栈 XxlJobRemotingUtil -> AdminBizClient.registry -> ExecutorRegistryThread。
+# 源码：ceres_swap dev-2.0.0 @ f33eccf9163c。
+# swap-service/src/main/java/com/kingstar/ceres/swap/config/XXLJobConfig.java:15、39，将 xxl.job.admin.addresses 传给执行器。
+# XXL-JOB 内部实现取证自现场依赖堆栈。
+id: rb_iquant_log_swap_xxl_registry_timeout
+title: swap 调度执行器注册连接超时
+steps: []
+finding:
+  pending:
+    - "核对执行器生效的调度中心地址、监听状态和故障窗口。"
+  recovery:
+    - "在调度中心确认 swap 执行器重新上线，并核对故障窗口内受影响任务的执行记录。"
+default:
+  root: "swap 执行器向 XXL-JOB 调度中心注册时，建立连接超时。定位范围为执行器到配置的调度中心，需检查实际地址、监听及网络连通性。"
+  action:
+    - "核对 swap 进程生效的 xxl.job.admin.addresses，并在执行器所在环境确认能否连接到该地址。按同一时间检查调度中心状态和日志。"
+    - "确认配置是否指向当前环境。若地址正确，检查调度中心监听和网络访问条件，按已确认的故障点恢复。"
+    - "在调度中心确认 swap 执行器重新上线，并核对故障窗口内受影响任务的执行记录。需要补跑时先确认任务幂等和业务范围。"

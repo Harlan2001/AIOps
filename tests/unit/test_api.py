@@ -96,6 +96,40 @@ def test_diagnose_empty_text_422(client):
     assert r.status_code == 422
 
 
+RDI_LOG = (
+    "[2026-12-02 08:00:00.840 +0800] [DEV] [bis] [ERROR] RDIParseHandler 111 :\n"
+    "java.io.FileNotFoundException: /rdi/标准利率互换_20261202.xml.zip (No such file or directory)\n"
+    "at com.kingstar.ceres.bis.handler.RDIParseHandler.parserHandler(RDIParseHandler.java:94)"
+)
+
+
+def test_diagnose_iquant_text_exposes_log_evidence(client, svc, monkeypatch):
+    persisted = []
+
+    def capture_persist(rec, out, ctx):
+        persisted.append(build_entry(rec, out, "manual"))
+
+    monkeypatch.setattr(svc, "_persist", capture_persist)
+    response = client.post("/v1/diagnose", json={
+        "text_source": "iquant_log", "text": RDI_LOG, "include_report": True})
+    assert response.status_code == 200
+    result = response.json()
+    assert result["rule_res"]["runbook"] == "rb_iquant_log_bis_rdi_file_missing"
+    assert result["answer"]["confidence"] == 1.0
+    assert "/rdi/标准利率互换_20261202.xml.zip" in result["answer"]["root"]
+    assert "排查证据" in result["report"]
+    assert ["报错时间", "2026-12-02 08:00:00.840 +0800"] in result["rule_res"]["evidence"][0]["r"]["rows"]
+    assert persisted[0]["source"] == "iquant_log"
+    assert persisted[0]["input_mode"] == "text"
+
+
+def test_diagnose_iquant_multiple_errors_422(client):
+    response = client.post("/v1/diagnose", json={
+        "text_source": "iquant_log", "text": f"{RDI_LOG}\n{RDI_LOG}"})
+    assert response.status_code == 422
+    assert "一条 iQuant ERROR" in response.json()["detail"]
+
+
 def test_iquant_llm_unavailable_preserves_partial_finding(client, svc, monkeypatch):
     monkeypatch.setattr(svc, "_persist", lambda *_: None)
     monkeypatch.setattr(svc, "llm", FakeLLM(ok=False))

@@ -1,0 +1,12 @@
+id: rb_iquant_log_bis_missing_request_parameter_unresolved
+title: bis 请求缺参，字段名待核实
+steps: []
+finding:
+  pending:
+    - "取得同一次请求的完整异常正文，核对缺失的参数名。"
+  recovery:
+    - "确认参数名并修正请求后，从原业务入口复测业务响应及参数解析。"
+default:
+  root: "bis 请求缺少必填参数，当前证据还无法确认具体参数名。"
+  action:
+    - "以日志中的请求路径、报错时间和链路标识定位原始请求，补充包含 Required request parameter 的异常全文。"

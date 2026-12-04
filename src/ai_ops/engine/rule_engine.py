@@ -276,6 +276,10 @@ class Engine:
             if from_iquant_log:
                 evidence_header = header if tcfg.get("service") else None
                 res["evidence"].extend(self._log_evidence(rb, params, evidence_header))
+                related = iquant_log.related_evidence(tcfg["id"], header, headers)
+                res["evidence"].extend(related)
+                for item in related:
+                    item.pop("query_keys", None)
         else:
             res["primary_evidence_ok"] = primary_ok
             res["evidence_complete"] = evidence_complete

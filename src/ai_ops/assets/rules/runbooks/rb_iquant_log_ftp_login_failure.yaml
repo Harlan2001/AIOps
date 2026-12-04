@@ -1,0 +1,12 @@
+id: rb_iquant_log_ftp_login_failure
+title: FTP 客户端登录失败
+steps: []
+finding:
+  pending:
+    - "确认 FTP 返回码及后续重试最终结果。"
+  recovery:
+    - "确认同一个账号的登录以及对应目录的读取或下载成功。"
+default:
+  root: "RDI 监控客户端的 FTP 登录尝试失败。"
+  action:
+    - "核对同一轮连接的目标、FTP 返回码、账号有效状态和重试记录。"

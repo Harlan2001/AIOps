@@ -208,7 +208,7 @@ function clearForm() {
                 placeholder="例如：ORA-00001: unique constraint ..."
                 @input="delete errors.text"
               />
-              <p v-if="textSource === 'iquant_log'" class="field-hint">请粘贴一条 ERROR 首行及堆栈，可附同次 INFO。</p>
+              <p v-if="textSource === 'iquant_log'" class="field-hint">请粘贴一条 ERROR 首行及堆栈，可附同次 INFO。也支持一条连接池校验 WARN。</p>
               <p v-else class="field-hint">可粘贴完整错误栈，原始文本不会写入浏览器存储。</p>
             </a-form-item>
             <a-form-item label="业务日期（可选）" :validate-status="errors.ldate ? 'error' : ''" :help="errors.ldate">

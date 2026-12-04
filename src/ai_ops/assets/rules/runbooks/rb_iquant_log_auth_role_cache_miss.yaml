@@ -1,0 +1,16 @@
+id: rb_iquant_log_auth_role_cache_miss
+title: 角色缓存未命中
+extra_params:
+  role_id:
+    regex: 'cannot find role in cache[ \t]+([\w-]+)'
+    evidence_label: 角色 ID
+steps: []
+finding:
+  pending:
+    - "确认该角色在主数据中的状态，以及同一请求最终是否通过权限检查。"
+  recovery:
+    - "用相同角色发起原业务请求，核对权限结果和角色缓存命中。"
+default:
+  root: "权限服务未从缓存查到角色 {role_id}。"
+  action:
+    - "按角色 ID 核对角色主数据和用户绑定。主数据存在时，核对角色缓存加载及刷新记录。"

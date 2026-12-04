@@ -1,0 +1,12 @@
+id: rb_iquant_log_socket_heartbeat_inactive
+title: TCP 心跳会话失效
+steps: []
+finding:
+  pending:
+    - "确认重连是否成功，以及重连期间是否出现消息积压。"
+  recovery:
+    - "观察后续心跳持续成功，并确认消费进度恢复。"
+default:
+  root: "TCP 客户端在心跳检查时发现会话不可用或正在准备重连。"
+  action:
+    - "按同一客户端和线程核对上一条断链日志、重连日志及实际目标地址。"

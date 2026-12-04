@@ -1,0 +1,27 @@
+# ceres_bis @ 2dfdafc92489：CfetsTraderRelationFacadeImpl.java:266-277，
+# CfetsTraderRelationEntity.java:24、32-50。
+id: rb_iquant_log_bis_trader_relation_multiple_rows
+title: bis 交易员关系单条查询返回多行
+extra_params:
+  returned_rows:
+    regex: '(?m)^[ \t]*(?:Caused by: )?org\.apache\.ibatis\.exceptions\.TooManyResultsException: Expected one result \(or null\) to be returned by selectOne\(\), but found: (\d+)[ \t]*\r?$'
+    evidence_label: 实际返回行数
+  exception_type:
+    regex: '(?m)^[ \t]*(?:Caused by: )?(org\.apache\.ibatis\.exceptions\.TooManyResultsException):'
+    evidence_label: 异常类型
+  stack_location:
+    regex: '(?m)^[ \t]*at[ \t]+([\w.]*CfetsTraderRelationFacadeImpl\.queryTradeAndCfetsRelation\([^\r\n)]+\))'
+    evidence_label: 失败位置
+steps: []
+finding:
+  requires: [returned_rows]
+  pending:
+    - "核对当时生效的 SQL、实际入参和命中的映射记录。历史记录以对应时间的数据快照或审计为准。"
+  recovery:
+    - "经原业务入口验证合法查询返回预期映射，并复测空参数场景。"
+default:
+  root: "bis 交易员映射调用 selectOne()，预期至多一条，实际返回 {returned_rows} 条，查询失败。"
+  action:
+    - "核对同一链路的 operatorId 和 traderId。按交接源码，operatorId 非空时用 OPERATOR_ID，只有 traderId 非空时用 CFETS_TRADER，两者为空时这段代码不添加这两个条件。待核对部署版本及数据库实际执行的查询。"
+    - "待获得 BIS 只读权限后，在 T_CFETS_TRADER_RELATION 按当时生效的条件核对行数及 ID、OPERATOR_ID、CFETS_TRADER、STATUS，区分筛选范围过宽与同一业务键存在多条记录。历史记录需通过对应时段的数据快照或审计记录确认。"
+    - "按核对结果修复调用参数、查询约束或重复映射。"

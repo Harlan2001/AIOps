@@ -1,0 +1,17 @@
+# 源码：fiims_risk dev-2.0.0 @ a5868a99a99c。
+# risk-service/src/main/java/com/kingstar/ceres/risk/config/EncryptConfig.java:16、31-35、41-54。
+# risk-service/src/main/java/com/kingstar/ceres/risk/utils/Sm4Util.java:60-66、149-155。
+# 显式解密与 SM4(...) 属性解析是两个入口；本次现场样本未核验该规则对应事件。
+id: rb_iquant_log_encrypt_config
+title: SM4 配置解密失败排查
+steps: []
+finding:
+  pending:
+    - "确认失败的配置项、生效配置来源及密文和密钥版本。"
+  recovery:
+    - "验证配置能加载且对应依赖连接或调用恢复，再确认原解密异常没有复现。"
+default:
+  root: "调用已进入 SM4 解密路径并抛出异常。根据 Caused by 判断失败点在密文转换、密钥初始化还是解密，对照配置来源检查。"
+  action:
+    - "按 EncryptConfig 的调用分支找出对应配置项和生效配置来源。核对密钥配置是否加载、UTF-8 字节长度和密文版本，记录时使用配置项名称与版本。"
+    - "按底层异常检查密文格式、部署或密钥版本是否配套。走现有配置发布流程，保留可回退的密文和密钥版本组合。"

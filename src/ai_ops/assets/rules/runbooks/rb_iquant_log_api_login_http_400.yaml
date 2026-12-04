@@ -1,0 +1,18 @@
+# 55 环境 runtime.log，2026-12-02 16:32:00.397 +0800。
+# HttpClientErrorException$BadRequest: 400；堆栈包含 LoginHelperImpl.login:42。
+# 源码：ceres_api dev-2.0.0 @ 2ed9cf44c9d0。
+# api-service/src/main/java/com/kingstar/ceres/api/grpcservice/LoginHelperImpl.java:27-47。
+# 部署构件 commit 尚未独立核对。
+id: rb_iquant_log_api_login_http_400
+title: api 调用登录令牌接口收到 HTTP 400
+steps: []
+finding:
+  pending:
+    - "核对令牌接口的 HTTP 响应体及认证服务中对应的拒绝原因。"
+  recovery:
+    - "通过原 gRPC 登录入口确认能收到正常 LoginReply，并在同一条链路确认令牌请求成功。"
+default:
+  root: "api 将用户登录参数以表单 POST 到网关的 OAuth 令牌接口时收到了 HTTP 400。需要结合下游的错误码和网关日志判断拒绝原因。"
+  action:
+    - "按报错时间和请求链路查网关或认证服务的错误码及脱敏描述。对照请求的 grant_type、表单字段和当前认证配置。"
+    - "根据下游已确认的拒绝原因修正调用参数或恢复对应配置。使用获准的测试账号验证，记录结果时仅保留状态和脱敏错误码。"

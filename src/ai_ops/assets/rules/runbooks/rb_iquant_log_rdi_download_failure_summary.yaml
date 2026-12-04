@@ -1,0 +1,16 @@
+id: rb_iquant_log_rdi_download_failure_summary
+title: RDI 下载记录包含失败项
+extra_params:
+  file_name:
+    regex: 'FileDownLoad \? :fail file info:([^\r\n]+)'
+    evidence_label: 下载失败文件
+steps: []
+finding:
+  pending:
+    - "补齐对应文件的原始下载错误及业务日期。"
+  recovery:
+    - "核对该批次所需文件全部下载成功，再确认对应导入步骤。"
+default:
+  root: "RDI 下载汇总记录了失败项。"
+  action:
+    - "核对同一批次各文件对应的下载异常，确定失败发生在登录、远端路径查找还是传输阶段。"

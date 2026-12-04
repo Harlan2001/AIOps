@@ -1,0 +1,12 @@
+id: rb_iquant_log_tomcat_socket_accept_failed
+title: Tomcat 接受连接失败
+steps: []
+finding:
+  pending:
+    - "确认该端口是否持续受影响，以及实际业务请求是否失败。"
+  recovery:
+    - "用原业务入口验证连接建立和业务响应，并观察接入错误是否持续出现。"
+default:
+  root: "Tomcat 接入线程在接受新连接时发生错误。"
+  action:
+    - "结合异常链和监听端口日志核对接入状态、环境版本和同期错误。"
