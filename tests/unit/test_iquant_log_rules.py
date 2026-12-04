@@ -1,5 +1,8 @@
+from unittest.mock import MagicMock
+
 import pytest
 
+from ai_ops.engine import bis_evidence, db
 from ai_ops.engine.rule_engine import Engine
 from ai_ops.iquant.log_collector import build_record
 from ai_ops.iquant.log_parser import parse_log_text
@@ -192,3 +195,78 @@ def test_collected_event_uses_raw_stack_and_keeps_generic_fallback(engine, excep
     assert result["runbook"] == runbook
     fields = {item["label"]: item["value"] for item in result["finding"]["fields"]}
     assert fields["应用栈位置"].endswith("PriceService.java:24)")
+
+
+@pytest.mark.parametrize("has_context", [True, False])
+def test_bis_readonly_snapshot_needs_matching_trace(engine, monkeypatch, has_context):
+    monkeypatch.setattr(bis_evidence, "load_config", lambda _: {"enabled": True})
+    calls = []
+
+    def query(sql, params, cfg):
+        calls.append((sql, params, cfg))
+        return ["id", "operator_id"], [("31", "O'Reilly")]
+
+    monkeypatch.setattr(bis_evidence, "query_readonly_snapshot", query)
+    info = TRADER_INFO.replace("operatorId=,", "operatorId=O'Reilly,")
+    if not has_context:
+        info = info.replace("trace1", "trace2")
+    result = engine.diagnose({"source": "iquant_log", "text": f"{info}\n{TRADER_ERROR}"})
+    snapshot = result["evidence"][-1]["r"]
+    assert "实际返回 7 条" in result["root"]
+    if has_context:
+        assert snapshot["rows"] == [["31", "O'Reilly"]]
+        assert "当前条件匹配 1 条" in snapshot["message"]
+        assert "WHERE operator_id = :value" in calls[0][0]
+        assert calls[0][1] == {"value": "O'Reilly"}
+        assert "WHERE operator_id = 'O''Reilly'" in snapshot["query"]["sql"]
+        assert snapshot["query"]["missing"] == []
+    else:
+        assert snapshot["status"] == "not_run"
+        assert not calls
+
+
+def test_readonly_snapshot_binds_values_and_uses_readonly_transaction(monkeypatch):
+    connection = MagicMock()
+    result_stmt = MagicMock(return_value=[("31",)])
+    result_stmt.column_names = ["id"]
+    connection.prepare.side_effect = [MagicMock(), result_stmt]
+    connect = MagicMock(return_value=connection)
+    monkeypatch.setattr(db.py_opengauss, "open", connect)
+    cfg = {"host": "example.test", "port": 15400, "database": "bis", "user": "reader", "password": "sample"}
+
+    cols, rows = db.query_readonly_snapshot("SELECT id WHERE operator_id = :op", {"op": "O'Reilly"}, cfg)
+
+    assert (cols, rows) == (["id"], [("31",)])
+    connect.assert_called_once_with("opengauss://reader:sample@example.test:15400/bis", connect_timeout=3)
+    connection.xact.assert_called_once_with(mode="READ ONLY")
+    connection.prepare.assert_any_call("SELECT id WHERE operator_id = $1")
+    result_stmt.assert_called_once_with("O'Reilly")
+    connection.close.assert_called_once()
+
+
+def test_readonly_preview_keeps_missing_binds_and_escapes_literals():
+    preview = db.readonly_sql_preview("SELECT id WHERE code = :code AND bond = :bond AND day = :day",
+                                      {"code": r"A\B'C", "day": 20261202})
+    assert preview == {
+        "sql": r"SELECT id WHERE code = E'A\\B''C' AND bond = :bond AND day = 20261202;",
+        "missing": ["bond"],
+    }
+
+
+def test_rdi_snapshot_reports_current_task_and_step(monkeypatch):
+    monkeypatch.setattr(bis_evidence, "load_config", lambda _: {"enabled": True})
+    keys = {"day": "20261202", "category": "11", "task": "20", "step": "1"}
+    query = MagicMock(return_value=(
+        ["step_id", "task_status", "step_status"], [("0", "-1", None), ("1", None, "0")],
+    ))
+    monkeypatch.setattr(bis_evidence, "query_readonly_snapshot", query)
+
+    result, = bis_evidence.check("iquant_log_bis_rdi_file_missing", [{"query_keys": keys}])
+
+    sql, params, _ = query.call_args.args
+    assert "FROM t_init_task" in sql
+    assert params == keys
+    assert "当前任务状态为 失败" in result["r"]["message"]
+    assert "当前步骤状态为 0" in result["r"]["message"]
+    assert "task_id = '20'" in result["r"]["query"]["sql"]
+    assert "step_id IN ('0', '1')" in result["r"]["query"]["sql"]

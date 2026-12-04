@@ -7,6 +7,7 @@ from collections import defaultdict
 from ai_ops import rules_store
 from ai_ops.engine import (
     bis_call_analysis,
+    bis_evidence,
     iquant_core,
     iquant_log,
     iquant_log_archive,
@@ -178,7 +179,7 @@ class Engine:
                  "primary": True,
                  "r": {"status": "ok", "cols": ["字段", "日志内容"], "rows": rows}}]
 
-    def diagnose(self, record):
+    def diagnose(self, record, *, check_bis_snapshot=True):
         text = (record.get("text") or "").strip()
         errcode = record.get("errcode") or 0
         ldate = record.get("ldate") or ""
@@ -300,6 +301,8 @@ class Engine:
                 res["evidence"].extend(self._log_evidence(rb, params, evidence_header))
                 related = iquant_log.related_evidence(tcfg["id"], header, headers)
                 res["evidence"].extend(related)
+                if check_bis_snapshot:
+                    res["evidence"].extend(bis_evidence.check(tcfg["id"], related))
                 for item in related:
                     item.pop("query_keys", None)
         else:

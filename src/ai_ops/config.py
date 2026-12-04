@@ -26,6 +26,7 @@ _ENV_PREFIX = {
     "iquant_preopen": "AIOPS_IQUANT_PREOPEN_",
     "iquant_bis_db": "AIOPS_IQUANT_BIS_DB_",
     "iquant_risk_db": "AIOPS_IQUANT_RISK_DB_",
+    "iquant_core_db": "AIOPS_IQUANT_CORE_DB_",
 }
 
 # 允许被环境变量覆盖的字段（值为环境变量后缀，统一大写下划线）
@@ -78,6 +79,7 @@ _OVERRIDES = {
                       "host": "HOST", "port": "PORT", "database": "DATABASE"},
     "iquant_risk_db": {"enabled": "ENABLED", "user": "USER", "password": "PASSWORD",
                        "host": "HOST", "port": "PORT", "database": "DATABASE"},
+    "iquant_core_db": {},
 }
 
 _BOOL = {"enabled", "execute_kb_sql", "allow_escalation", "handle_closed"}

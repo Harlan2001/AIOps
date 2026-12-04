@@ -109,6 +109,8 @@ def finding(rule, runbook, params, event_text, header, evidence):
                 fields["归档来源"] = dict(archive["rows"])["归档来源"]
             else:
                 fields["归档查证"] = archive["message"]
+        if item["id"] == "bis_snapshot":
+            fields[item["title"]] = item["r"].get("message") or item["r"]["error"]
 
     signatures = list(_EXCEPTION.finditer(event_text))
     if signatures:

@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import { message } from 'ant-design-vue'
 
 import { investigateIquant } from '@/api/diagnose'
+import ReadonlySqlPreview from '@/components/ReadonlySqlPreview.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import type { CoreInvestigationRun } from '@/types/contract'
 import { writeClipboard } from '@/utils/clipboard'
@@ -64,6 +65,21 @@ async function copyHandoff() {
           <dd>{{ fact.value }}</dd>
         </template>
       </dl>
+      <section v-if="outcome.snapshot">
+        <h4>当前库只读结果</h4>
+        <p>{{ outcome.snapshot.message || outcome.snapshot.error }}</p>
+        <ReadonlySqlPreview v-if="outcome.snapshot.query" :query="outcome.snapshot.query" />
+        <div v-if="outcome.snapshot.rows?.length" class="snapshot">
+          <table>
+            <thead><tr><th v-for="column in outcome.snapshot.cols" :key="column">{{ column }}</th></tr></thead>
+            <tbody>
+              <tr v-for="(row, index) in outcome.snapshot.rows" :key="index">
+                <td v-for="(value, position) in row" :key="position">{{ value ?? 'NULL' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
       <section>
         <h4>查证来源</h4>
         <ul>
@@ -110,5 +126,12 @@ async function copyHandoff() {
 }
 .investigation dt {
   font-weight: 600;
+}
+.snapshot {
+  overflow: auto;
+}
+.snapshot td, .snapshot th {
+  padding: 4px 8px;
+  text-align: left;
 }
 </style>

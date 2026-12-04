@@ -297,7 +297,7 @@ def investigate_bis_missing_parameter(req: LogInvestigationRequest, request: Req
 def investigate_iquant(req: LogInvestigationRequest, request: Request):
     record = _text_record(DiagnoseRequest(text=req.text, text_source="iquant_log"))
     # 此处先识别规则，业务库查询由专项取证执行。
-    result = get_service(request).eng.diagnose(record)
+    result = get_service(request).eng.diagnose(record, check_bis_snapshot=False)
     if result.get("core_investigation"):
         if investigation := iquant_core.run(record["text"], result):
             return investigation

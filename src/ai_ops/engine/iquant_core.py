@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 from yaml import YAMLError
 
 from ai_ops.config import load_config
-from ai_ops.engine import iquant_log
+from ai_ops.engine import bis_evidence, iquant_core_db, iquant_log
 from ai_ops.engine.iquant_core_logs import (
     CORE_SERVICES,
     archived_files,
@@ -93,6 +93,7 @@ class Investigation:
         self.recovery = finding.get("recovery", [])
         self.pending = finding.get("pending", [])
         self.action = next(iter(diagnostic.get("action", [])), "按原请求或任务标识核对同次业务处理结果。")
+        self.snapshot = None
         self.point("故障日志", anchor)
         for field in finding.get("fields", []):
             if field["label"] in _KEEP_FIELDS:
@@ -116,11 +117,13 @@ class Investigation:
         lines.extend(f"- {item['label']} {item['value']}" for item in facts)
         lines.extend(f"- {item['label']} · {item['source']} · {item['time']}"
                      + (f" · {item['detail']}" if item["detail"] else "") for item in self.points)
+        if self.snapshot:
+            lines.append(f"当前库查询 {self.snapshot.get('message') or self.snapshot.get('error')}")
         lines.extend(f"待取证 {item}" for item in self.pending)
         lines.extend(f"恢复验证 {item}" for item in self.recovery)
         return {"title": self.title, "detail": self.detail, "status": self.status, "service": service,
                 "team": self.team, "action": self.action, "facts": facts, "evidence": self.points,
-                "pending": self.pending, "recovery": self.recovery,
+                "pending": self.pending, "recovery": self.recovery, "snapshot": self.snapshot,
                 "handoff": "\n".join(lines)}
 
 
@@ -164,6 +167,7 @@ def _clear(report, window, rule):
         if day and bond and day[0].header.start() < bond[0].header.start():
             report.fact("计算日期", day[1][1])
             report.point("日指标任务日期", day[0], day[1][1])
+        report.snapshot = iquant_core_db.snapshot(anchor, report.facts.get("债券代码"), report.facts.get("计算日期"))
         if bond and "曲线不存在" in anchor.body:
             report.status = "observed"
             report.detail = f"日度指标计算在债券 {bond[1][1]} 调用 kslib 时返回曲线不存在。"
@@ -228,6 +232,9 @@ def _mq(report, anchor, rule):
             report.fact("服务处理日期", day)
             report.point("同一消费者的行情主记录", master, bond)
             report.action = "核对当前匹配行及报错时的查询快照，确认原行情明细是否保存后再决定补算。"
+            report.snapshot = iquant_core_db.snapshot(anchor, bond, day)
+        else:
+            report.snapshot = iquant_core_db.snapshot(anchor, None, None)
     elif rule == "mq_producer_fail":
         report.detail = "指标消息记录最终发送失败，送达和下游消费待查。"
         report.action = "按消息标识核对发送、ACK 与下游消费证据，再决定是否按幂等流程补做。"
@@ -398,6 +405,9 @@ def _bis(report, config, rule, rule_id):
                                           "time": "", "detail": ""})
             else:
                 report.fact(label, value)
+    if rule == "bis_trader_relation_multiple_rows" or lookup_rule == _BIS_FILE_RULE:
+        snapshot = bis_evidence.check(lookup_rule, related)
+        report.snapshot = snapshot[0]["r"] if snapshot else None
     if rule == "bis_trader_relation_multiple_rows":
         params = related[0].get("query_keys") if related else None
         if params and not (params["operator"] or params["trader"]):

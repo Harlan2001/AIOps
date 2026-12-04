@@ -129,6 +129,14 @@ export interface CoreInvestigationRun {
   evidence: Array<{ label: string; source: string; time: string; detail: string }>
   pending: string[]
   recovery: string[]
+  snapshot?: {
+    status: string
+    message?: string
+    error?: string
+    cols?: string[]
+    rows?: unknown[][]
+    query?: ReadonlySql
+  } | null
   handoff: string
 }
 

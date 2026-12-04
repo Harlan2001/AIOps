@@ -1,7 +1,8 @@
+import pytest
 from fastapi.testclient import TestClient
 
 from ai_ops.api import app
-from ai_ops.engine import iquant_core
+from ai_ops.engine import iquant_core, iquant_core_db
 from ai_ops.engine.rule_engine import Engine
 
 
@@ -44,6 +45,39 @@ def test_script_joins_same_socket_attempt_from_short_log(tmp_path, monkeypatch):
     assert "localhost:8050" in outcome["handoff"] and "9977" not in outcome["handoff"]
 
 
+@pytest.mark.parametrize("configured_environment", ["DEV", "TEST"])
+def test_clear_queries_only_verified_bond_date_and_database_environment(tmp_path, monkeypatch, configured_environment):
+    event = log("clear", 19, "com.kingstar.ceres.clear.service.impl.DailyDVServiceImpl 178 :债券指标计算调用kslib出错-e",
+                level="ERROR") + "\ncom.kingstar.ceres.exception.AppException: 曲线不存在，请先构建曲线"
+    attach(tmp_path, monkeypatch, {"clear": [
+        log("clear", 11, "com.kingstar.ceres.clear.service.impl.DailyDVServiceImpl 104 :开始生成日期=20261202的dailyDv01数据"),
+        log("clear", 12, "com.kingstar.ceres.clear.service.impl.DailyDVServiceImpl 150 :开始计算bondCode=111905159的债券每日指标"),
+        log("clear", 18, "com.kingstar.ceres.clear.service.impl.DailyDVServiceImpl 150 :开始计算bondCode=WRONG的债券每日指标",
+            thread="unrelated"),
+        event,
+    ]})
+    monkeypatch.setattr(iquant_core_db, "load_config", lambda _: {"clear": {
+        "enabled": True, "environment": configured_environment, "log_file": "clear.log",
+    }})
+    calls = []
+
+    def select(sql, binds, cfg):
+        calls.append((sql, binds))
+        return ["id", "bond_code", "calc_date"], [("R1", "111905159", 20261202)]
+
+    monkeypatch.setattr(iquant_core_db, "query_readonly_snapshot", select)
+    outcome = run(event.splitlines()[0])
+    assert outcome["status"] == "observed"
+    assert "111905159" in outcome["detail"] and "WRONG" not in outcome["handoff"]
+    assert "WHERE bond_code = '111905159' AND calc_date = 20261202" in outcome["snapshot"]["query"]["sql"]
+    if configured_environment == "DEV":
+        assert calls[0][1] == {"bond": "111905159", "day": 20261202}
+        assert "WHERE bond_code = :bond AND calc_date = :day" in calls[0][0]
+        assert outcome["snapshot"]["rows"] == [["R1", "111905159", 20261202]]
+    else:
+        assert not calls and outcome["snapshot"]["status"] == "not_run"
+
+
 def test_rdi_matches_exact_file_in_batch_and_does_not_copy_ftp_login_line(tmp_path, monkeypatch):
     event = log("rdi", 10, "FileDownLoad ? :fail file info:bond_20261202.xml.zip", level="ERROR")
     attach(tmp_path, monkeypatch, {
@@ -59,6 +93,35 @@ def test_rdi_matches_exact_file_in_batch_and_does_not_copy_ftp_login_line(tmp_pa
     assert any(row["source"] == "rdi.log:3" for row in outcome["evidence"])
     assert all("bis.log" not in row["source"] for row in outcome["evidence"])
     assert "plaintext" not in outcome["handoff"]
+
+
+def test_quote_queries_same_processing_keys_when_original_message_is_logged(tmp_path, monkeypatch):
+    event = log("front", 12, "com.kingstar.ceres.mq.component.ConsumerThreads 117 :code:MSG_HANDLE_ERROR",
+                level="ERROR", thread="cashbondSimu::XBOND_QUOTATION_QUEUE_8") + (
+        "\norg.apache.ibatis.exceptions.TooManyResultsException: Expected one result (or null) to be returned by selectOne(), but found: 2"
+        "\n at com.kingstar.ceres.front.service.impl.AutoSampleBondSummaryQuotesServiceImpl.updateOrderCounts(AutoSampleBondSummaryQuotesServiceImpl.java:54)"
+        "\n at com.kingstar.ceres.front.listener.mq.OriginalQuotationDataListener.receiveMessage(OriginalQuotationDataListener.java:109)"
+    )
+    attach(tmp_path, monkeypatch, {"front": [
+        log("front", 11, "OriginalQuotationDataListener 79 :Receive Message :{}", thread="cashbondSimu::XBOND_QUOTATION_QUEUE_8"),
+        log("front", 11, "OriginalQuotationDataListener 85 :masterEntity :Entity(securityId=BOND123)",
+            thread="cashbondSimu::XBOND_QUOTATION_QUEUE_8"),
+        event,
+    ]})
+    monkeypatch.setattr(iquant_core_db, "load_config", lambda _: {"front": {
+        "enabled": True, "environment": "DEV", "log_file": "front.log",
+    }})
+
+    def select(sql, binds, cfg):
+        assert "update_time = :day" in sql
+        assert binds == {"bond": "BOND123", "day": "20261202"}
+        return ["id", "bond_code"], [("Q1", "BOND123")]
+
+    monkeypatch.setattr(iquant_core_db, "query_readonly_snapshot", select)
+    outcome = run(event)
+    assert outcome["snapshot"]["rows"] == [["Q1", "BOND123"]]
+    assert "WHERE bond_code = 'BOND123' AND update_time = '20261202'" in outcome["snapshot"]["query"]["sql"]
+    assert any(row["source"] == "front.log:2" for row in outcome["evidence"])
 
 
 def test_market_can_link_same_id_but_does_not_equate_order_and_message_keys(tmp_path, monkeypatch):
