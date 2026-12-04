@@ -4,6 +4,9 @@ import pytest
 
 from ai_ops.dimple import collector as dimple_collector
 from ai_ops.iquant import collector as iquant_collector
+from ai_ops.iquant import log_collector as iquant_log_collector
+from ai_ops.iquant.preopen import checks as preopen_checks
+from ai_ops.iquant.probe import status as probe_status
 from ai_ops.scheduler import inspector, runner
 
 
@@ -153,6 +156,12 @@ def test_build_scheduler_none_when_disabled(monkeypatch):
                         lambda: {"enabled": False})
     monkeypatch.setattr(iquant_collector, "load_iquant_config",
                         lambda: {"enabled": False})
+    monkeypatch.setattr(iquant_log_collector, "load_log_config",
+                        lambda: {"enabled": False})
+    monkeypatch.setattr(probe_status, "load_probe_config",
+                        lambda: {"enabled": False})
+    monkeypatch.setattr(preopen_checks, "load_preopen_config",
+                        lambda: {"enabled": False})
     assert runner.build_scheduler() is None
 
 
@@ -178,6 +187,12 @@ def test_api_lifespan_scheduler_disabled_by_default(monkeypatch):
     monkeypatch.setattr(dimple_collector, "load_dimple_config",
                         lambda: {"enabled": False})
     monkeypatch.setattr(iquant_collector, "load_iquant_config",
+                        lambda: {"enabled": False})
+    monkeypatch.setattr(iquant_log_collector, "load_log_config",
+                        lambda: {"enabled": False})
+    monkeypatch.setattr(probe_status, "load_probe_config",
+                        lambda: {"enabled": False})
+    monkeypatch.setattr(preopen_checks, "load_preopen_config",
                         lambda: {"enabled": False})
     from ai_ops.api import app
     with TestClient(app) as client:

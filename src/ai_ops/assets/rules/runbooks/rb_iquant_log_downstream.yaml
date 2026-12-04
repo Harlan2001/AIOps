@@ -1,0 +1,10 @@
+# iQuant 技术报错 runbook：下游服务调用失败
+id: rb_iquant_log_downstream
+title: 下游服务调用失败
+steps: []
+default:
+  root: "下游服务调用失败：{exception}（业务日期 {trade_date}，线程 {thread}），被调服务返回 5xx 或调用链路异常。"
+  action:
+    - "确认下游服务状态与错误码，定位其内部异常"
+    - "核对注册中心/负载均衡是否摘除了异常节点"
+    - "配置降级与重试，必要时切换可用节点并联动下游修复"

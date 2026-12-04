@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   DashboardOutlined,
+  HeartOutlined,
   HistoryOutlined,
   MedicineBoxOutlined,
   MenuFoldOutlined,
@@ -10,6 +11,7 @@ import {
   MenuUnfoldOutlined,
   MonitorOutlined,
   ReloadOutlined,
+  SafetyCertificateOutlined,
   TableOutlined,
 } from '@ant-design/icons-vue'
 
@@ -41,6 +43,8 @@ const menuItems = [
   { key: 'diagnose', icon: MedicineBoxOutlined, label: '单条诊断' },
   { key: 'batch', icon: TableOutlined, label: '批量回放' },
   { key: 'realtime', icon: MonitorOutlined, label: '实时异常' },
+  { key: 'status', icon: HeartOutlined, label: '服务状态' },
+  { key: 'preopen', icon: SafetyCertificateOutlined, label: '开盘前检查' },
   { key: 'history', icon: HistoryOutlined, label: '历史诊断' },
 ]
 

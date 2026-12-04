@@ -175,8 +175,11 @@ def diagnose(rec, force_llm=False, force_fast=False, llm=None, *,
         ctx = {
             "ldate": ldate, "errcode": errcode, "location": result["loc"],
             "text": text,
+            "source": rec.get("source", ""),
             "biz_type": (rule_res.get("type") or {}).get("title", "未知"),
             "params": rule_res.get("params") if rule_res else None,
+            # 日志类技术报错的确定性证据（异常/线程/堆栈），供 iQuant 口径模板使用。
+            "error_params": rec.get("params"),
             "rule_res": rule_res,
             "kb_card": result["kb_card"],
             "kb_block": evidence.to_prompt_block(result["kb_card"]),

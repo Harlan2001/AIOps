@@ -1,0 +1,10 @@
+# iQuant 技术报错 runbook：应用内存溢出
+id: rb_iquant_log_oom
+title: 应用内存溢出
+steps: []
+default:
+  root: "应用内存溢出：{exception}（业务日期 {trade_date}），JVM 堆/元空间不足，可能因大批量数据加载、内存泄漏或堆配置偏小所致。"
+  action:
+    - "导出并分析堆转储，确认是否存在大对象、集合未释放或内存泄漏"
+    - "评估 JVM 堆与元空间参数，必要时扩容并重启服务"
+    - "限制单次批量加载数据量，增加分页/流式处理"

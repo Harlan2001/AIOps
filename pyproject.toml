@@ -18,6 +18,9 @@ dependencies = [
 [project.optional-dependencies]
 # P1 服务化才安装（FastAPI 薄封装内核；未装 api extra 时 HTTP 相关模块不可用）
 api = ["fastapi>=0.115", "uvicorn[standard]>=0.30", "pydantic>=2"]
+# iQuant 技术报错日志采集（SSH/SFTP）才需要；未安装时核心功能不受影响，
+# 启用日志采集会给出明确安装提示。
+log = ["paramiko>=3.4"]
 
 [dependency-groups]
 dev = [
