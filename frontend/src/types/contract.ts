@@ -51,6 +51,58 @@ export interface CallAnalysis {
   actions: Array<{ title: string; detail: string }>
 }
 
+interface RiskResultSnapshot {
+  result_id: string
+  order_id: string
+  trade_id?: string
+  state: string
+  trade_part: string | null
+}
+
+export interface ReadonlySql {
+  sql: string
+  missing: string[]
+}
+
+export interface InvestigationRun {
+  trace: string
+  risk_response_source?: string | null
+  cause: {
+    status: 'localized' | 'partial' | 'pending'
+    title: string
+    detail: string
+    team: string
+  }
+  handoff: string
+  steps: Array<{ title: string; status: 'ok' | 'not_run' | 'error'; detail: string }>
+  risk_lookup?: {
+    status: 'ok' | 'not_run' | 'error'
+    detail: string
+    sql: string
+  } | null
+  institution_lookup?: { detail: string; query: ReadonlySql } | null
+  retest_query?: { page: number; page_size: number; filters: Record<string, string>; source: string } | null
+  candidates: Array<{ result_id: string; order_id: string; trade_id?: string }>
+  snapshot: RiskResultSnapshot[]
+  confirmed_snapshot?: RiskResultSnapshot | null
+  record?: { result_id: string; order_id: string; trade_id?: string; source: string } | null
+  caller?: string | null
+  parameter_evidence?: Array<{
+    label: string
+    state: 'unknown' | 'null' | 'empty' | 'value' | 'missing' | 'ambiguous'
+    value: string | null
+    source: string
+  }>
+  institution?: {
+    inst_id: string
+    order_source: string
+    lookup_field: string
+    lookup_value: string
+    source: string
+  } | null
+  next_action?: string
+}
+
 export interface RuleResult {
   class?: string
   verdict?: string

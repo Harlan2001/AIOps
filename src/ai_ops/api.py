@@ -23,6 +23,7 @@ from ai_ops.engine.db import DatabaseUnavailable
 from ai_ops.engine.error_records import RecordKeyError
 from ai_ops.iquant.preopen import store as preopen_store
 from ai_ops.iquant.probe import store as probe_store
+from ai_ops.ops import bis_call_investigation
 from ai_ops.scheduler import runner as scheduler_runner
 from ai_ops.service import MAX_BATCH, DiagnosticService
 from ai_ops.store import diag_repo
@@ -57,6 +58,10 @@ class BatchDiagnoseRequest(BaseModel):
     items: list[DiagnoseRequest] | None = None
     source: str | None = None
     date: str = ""
+
+
+class LogInvestigationRequest(BaseModel):
+    text: str
 
 
 # ---------- 响应契约（对齐 contract.DiagnosisResult） ----------
@@ -277,6 +282,15 @@ def diagnose(req: DiagnoseRequest, request: Request):
         # 纯规则/升级路径的 rule_res 都可渲染为文本报告
         out["report"] = reporting.render_rule(out["rule_res"])
     return out
+
+
+@app.post("/v1/diagnose/bis-missing-parameter/investigate")
+def investigate_bis_missing_parameter(req: LogInvestigationRequest, request: Request):
+    record = _text_record(DiagnoseRequest(text=req.text, text_source="iquant_log"))
+    rule_result = get_service(request).eng.diagnose(record)
+    if not (analysis := rule_result.get("call_analysis")):
+        raise HTTPException(422, "请提供包含请求路径和链路标识的 BIS 机构查询缺参日志。")
+    return bis_call_investigation.run(analysis)
 
 
 @app.post("/v1/batch-diagnose", response_model=BatchResponseModel)

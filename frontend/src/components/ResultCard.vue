@@ -217,6 +217,8 @@ async function copyConclusion() {
       </template>
     </a-alert>
 
+    <slot name="remediation" />
+
     <section class="report-section" aria-labelledby="diagnosis-actions">
       <div class="section-heading">
         <div>

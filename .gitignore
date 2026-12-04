@@ -8,6 +8,8 @@ config/iquant.yaml
 config/iquant_log.yaml
 config/iquant_probe.yaml
 config/iquant_preopen.yaml
+config/iquant_bis_db.yaml
+config/iquant_risk_db.yaml
 config/store.yaml
 config/schedule.yaml
 config/store.yaml

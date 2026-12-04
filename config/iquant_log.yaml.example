@@ -85,3 +85,5 @@ gateway_archive_file: ""
 bis_live_file: ""
 risk_live_file: ""
 gateway_live_file: ""
+# 可选的逐阶段取证 JSONL 文件，字段与示例见汇报材料。
+parameter_evidence_file: ""

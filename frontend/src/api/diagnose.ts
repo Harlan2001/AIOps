@@ -1,6 +1,6 @@
 import { http } from './client'
 import type { AxiosRequestConfig } from 'axios'
-import type { BatchResponse, DiagnosisResult } from '@/types/contract'
+import type { BatchResponse, DiagnosisResult, InvestigationRun } from '@/types/contract'
 
 export interface DiagnosePayload {
   text?: string
@@ -16,6 +16,12 @@ export interface DiagnosePayload {
 export function diagnose(payload: DiagnosePayload, config?: AxiosRequestConfig) {
   return http
     .post<DiagnosisResult>('/v1/diagnose', payload, config)
+    .then((res) => res.data)
+}
+
+export function investigateBisMissingParameter(text: string) {
+  return http
+    .post<InvestigationRun>('/v1/diagnose/bis-missing-parameter/investigate', { text })
     .then((res) => res.data)
 }
 

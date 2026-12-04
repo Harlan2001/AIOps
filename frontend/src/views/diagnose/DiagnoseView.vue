@@ -4,6 +4,7 @@ import { ClearOutlined, ExperimentOutlined } from '@ant-design/icons-vue'
 
 import { diagnose } from '@/api/diagnose'
 import { ApiError } from '@/api/client'
+import BisCallInvestigation from '@/components/BisCallInvestigation.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import ResultCard from '@/components/ResultCard.vue'
 import { DIAGNOSE_SOURCES } from '@/constants/sources'
@@ -311,7 +312,15 @@ function clearForm() {
               @close="errorMsg = ''"
             />
             <div v-if="result" :class="{ 'stale-result': loading }">
-              <ResultCard :result="result" />
+              <ResultCard :result="result">
+                <template v-if="!loading" #remediation>
+                  <BisCallInvestigation
+                    v-if="result.rule_res?.call_analysis"
+                    :key="`investigation-${generation}`"
+                    :text="result.text"
+                  />
+                </template>
+              </ResultCard>
             </div>
             <div v-else-if="!errorMsg" class="result-empty">
               <a-empty description="">
