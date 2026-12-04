@@ -87,3 +87,9 @@ risk_live_file: ""
 gateway_live_file: ""
 # 可选的逐阶段取证 JSONL 文件，字段与示例见汇报材料。
 parameter_evidence_file: ""
+
+# 核心服务取证读取的授权日志。键为日志头服务名，同名实例可配置多个绝对路径。
+# 可配置滚动日志，取证最多读取每个文件末尾 8 MiB。未经配置的服务只使用提交内容。
+core_log_files: {}
+# 例如 clear、front、trade、risk、commons、bond、mds、ctmmstrategy、swap、
+# pricinganalisys、pricer、bis、rdi、ks-gateway。

@@ -18,7 +18,7 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 
 from ai_ops import reporting
-from ai_ops.engine import iquant_log
+from ai_ops.engine import iquant_core, iquant_log
 from ai_ops.engine.db import DatabaseUnavailable
 from ai_ops.engine.error_records import RecordKeyError
 from ai_ops.iquant.preopen import store as preopen_store
@@ -291,6 +291,17 @@ def investigate_bis_missing_parameter(req: LogInvestigationRequest, request: Req
     if not (analysis := rule_result.get("call_analysis")):
         raise HTTPException(422, "请提供包含请求路径和链路标识的 BIS 机构查询缺参日志。")
     return bis_call_investigation.run(analysis)
+
+
+@app.post("/v1/diagnose/iquant/investigate")
+def investigate_iquant(req: LogInvestigationRequest, request: Request):
+    record = _text_record(DiagnoseRequest(text=req.text, text_source="iquant_log"))
+    # 此处先识别规则，业务库查询由专项取证执行。
+    result = get_service(request).eng.diagnose(record)
+    if result.get("core_investigation"):
+        if investigation := iquant_core.run(record["text"], result):
+            return investigation
+    raise HTTPException(422, "请提供受支持的 iQuant 核心服务报错，保留完整日志首行。")
 
 
 @app.post("/v1/batch-diagnose", response_model=BatchResponseModel)

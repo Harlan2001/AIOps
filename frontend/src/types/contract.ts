@@ -114,7 +114,22 @@ export interface RuleResult {
   sql_errors?: SqlError[]
   finding?: TechnicalFinding
   call_analysis?: CallAnalysis
+  core_investigation?: boolean
   [key: string]: unknown
+}
+
+export interface CoreInvestigationRun {
+  title: string
+  detail: string
+  status: 'partial' | 'observed'
+  service: string
+  team: string
+  action: string
+  facts: Array<{ label: string; value: string }>
+  evidence: Array<{ label: string; source: string; time: string; detail: string }>
+  pending: string[]
+  recovery: string[]
+  handoff: string
 }
 
 export interface KbCard {

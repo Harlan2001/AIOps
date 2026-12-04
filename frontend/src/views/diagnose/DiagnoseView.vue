@@ -5,6 +5,7 @@ import { ClearOutlined, ExperimentOutlined } from '@ant-design/icons-vue'
 import { diagnose } from '@/api/diagnose'
 import { ApiError } from '@/api/client'
 import BisCallInvestigation from '@/components/BisCallInvestigation.vue'
+import IquantCoreInvestigation from '@/components/IquantCoreInvestigation.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import ResultCard from '@/components/ResultCard.vue'
 import { DIAGNOSE_SOURCES } from '@/constants/sources'
@@ -317,6 +318,11 @@ function clearForm() {
                   <BisCallInvestigation
                     v-if="result.rule_res?.call_analysis"
                     :key="`investigation-${generation}`"
+                    :text="result.text"
+                  />
+                  <IquantCoreInvestigation
+                    v-else-if="result.rule_res?.core_investigation"
+                    :key="`core-investigation-${generation}`"
                     :text="result.text"
                   />
                 </template>

@@ -5,7 +5,12 @@ import warnings
 from collections import defaultdict
 
 from ai_ops import rules_store
-from ai_ops.engine import bis_call_analysis, iquant_log, iquant_log_archive
+from ai_ops.engine import (
+    bis_call_analysis,
+    iquant_core,
+    iquant_log,
+    iquant_log_archive,
+)
 from ai_ops.engine import parser as P
 from ai_ops.engine.db import query
 from ai_ops.engine.semantic import SemanticMatcher
@@ -208,6 +213,15 @@ class Engine:
                     full_type, _ = self.match_type(recovered, str(errcode), types=candidates)
                     if full_type:
                         event_text, tcfg = recovered, full_type
+            elif not tcfg and (recovered := iquant_core.recover_short_event(diagnostic_text, event_text, header)):
+                full_event, origin = recovered
+                full_type, _ = self.match_type(full_event, str(errcode), types=candidates)
+                if full_type:
+                    event_text, tcfg = full_event, full_type
+                    archive_evidence.append({
+                        "id": "core_archive", "title": "已补齐同一事件的异常堆栈", "kind": "log", "primary": False,
+                        "r": {"status": "ok", "cols": ["查证来源"], "rows": [[origin]]},
+                    })
             if not tcfg and collected_event:
                 # 采集端仍提供通用异常分类，专用规则无匹配时使用原有类型。
                 tcfg, _ = self.match_type(text, str(errcode), types=candidates)
@@ -322,6 +336,8 @@ class Engine:
                 analysis = bis_call_analysis.analyze(header, fields.get("归档来源", origin))
                 if analysis:
                     res["call_analysis"] = analysis
+            if "call_analysis" not in res and iquant_core.supports(tcfg["id"], header):
+                res["core_investigation"] = True
             for key in ("pending", "recovery"):
                 result[key] = [self._fmt(item, params) for item in result[key]]
             if result["pending"]:
