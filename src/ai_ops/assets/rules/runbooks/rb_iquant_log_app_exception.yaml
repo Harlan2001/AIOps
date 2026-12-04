@@ -1,0 +1,15 @@
+# 现场证据：55 环境 2026-12-02，fiims-clear 的 kslib 异常打印为“AppException: 曲线不存在，请先构建曲线”。
+# 源码：fiims_clear dev-2.0.0 @ 62702f903470 / clear-service/src/main/java/com/kingstar/ceres/clear/exception/AppException.java:28、57、62。
+# DailyDVServiceImpl.java:172-182 捕获计算或写入异常；异常显示文本和内部 errorCode 是不同字段。
+# fiims_risk dev-2.0.0 @ a5868a99a99c / risk-service/src/main/java/com/kingstar/ceres/risk/service/impl/TradeTerminateServiceImpl.java:223 为业务校验示例。
+# 同模块 resources/mapper/TradeTerminateMapper.xml:94-105 定义提前终止批量查询条件。
+id: rb_iquant_log_app_exception
+title: AppException 异常排查
+steps: []
+default:
+  root: "同名 AppException 可能来自业务校验，也可能由计算、写入或下游调用触发。按实际异常类的包名、消息和业务调用点确定范围，错误码以对应实现或实际响应为准。"
+  action:
+    - "保留异常消息、日志打印点和调用链。若异常没有堆栈，按同线程或 traceId 查找前后日志中的业务对象和调用结果。"
+    - "按异常的完整类名找到对应版本源码，区分业务条件未满足、处理失败和下游报错。写入类操作先核对是否已受理或部分完成。"
+    - "提前终止批量查询报‘外部成交编号未找到对应的交易’时，先核对 Excel 中的外部成交编号，再核对该编号关联的互换交易及查询要求的生效标记、交易类型和状态。用校准后的文件重新查询，确认原报错编号出现在结果中。"
+    - "修复已确认的问题后，按原业务入口核对结果。需要补跑时，先确认补跑范围和现有数据。"

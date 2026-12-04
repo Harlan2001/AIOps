@@ -19,6 +19,7 @@ export interface EvidenceRow {
     status?: string
     missing?: string[]
     error?: string
+    message?: string
     rows?: unknown[][]
     cols?: string[]
   }
@@ -34,6 +35,13 @@ export interface SqlError {
   error?: string
 }
 
+export interface TechnicalFinding {
+  status: 'observed' | 'partial'
+  fields: Array<{ label: string; value: string }>
+  pending: string[]
+  recovery: string[]
+}
+
 export interface RuleResult {
   class?: string
   verdict?: string
@@ -43,6 +51,7 @@ export interface RuleResult {
   primary_evidence_ok?: boolean
   missing_params?: MissingParam[]
   sql_errors?: SqlError[]
+  finding?: TechnicalFinding
   [key: string]: unknown
 }
 

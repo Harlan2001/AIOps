@@ -47,7 +47,7 @@ def _merge_types(base, extra):
     return list(by_id.values())
 
 
-def load_registries():
+def load_registries(*, include_iquant_logs=True):
     """返回 (types, noise_contains)，已合并外挂覆盖层。"""
     errors = _pkg_yaml("errors.yaml") or {}
     noise = _pkg_yaml("noise_rules.yaml") or {}
@@ -60,7 +60,7 @@ def load_registries():
         types = _merge_types(types, iquant.get("types", []))
 
     # 包内 iQuant 运行日志技术报错类型
-    iquant_log = _pkg_yaml("iquant_log_errors.yaml") or {}
+    iquant_log = (_pkg_yaml("iquant_log_errors.yaml") or {}) if include_iquant_logs else {}
     if iquant_log.get("types"):
         types = _merge_types(types, iquant_log.get("types", []))
 
@@ -70,7 +70,7 @@ def load_registries():
     ext_iquant = _ext_yaml("iquant_errors.yaml")
     if ext_iquant:
         types = _merge_types(types, ext_iquant.get("types", []))
-    ext_iquant_log = _ext_yaml("iquant_log_errors.yaml")
+    ext_iquant_log = _ext_yaml("iquant_log_errors.yaml") if include_iquant_logs else None
     if ext_iquant_log:
         types = _merge_types(types, ext_iquant_log.get("types", []))
     ext_noise = _ext_yaml("noise_rules.yaml")
@@ -79,6 +79,13 @@ def load_registries():
             if kw not in noise_kw:
                 noise_kw.append(kw)
     return types, noise_kw
+
+
+def load_iquant_log_types():
+    """技术日志规则单独加载，避免参与业务报错及事中风控的匹配。"""
+    base = _pkg_yaml("iquant_log_errors.yaml") or {}
+    override = _ext_yaml("iquant_log_errors.yaml") or {}
+    return _merge_types(base.get("types", []), override.get("types", []))
 
 
 def load_synonyms():

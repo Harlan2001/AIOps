@@ -9,6 +9,7 @@
   - 启动：uv sync --extra api && uvicorn ai_ops.api:app --host 0.0.0.0 --port 8000
 """
 import json
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Literal
@@ -41,6 +42,7 @@ class DiagnoseRequest(BaseModel):
     escalate：D1 方案 C 升级开关，默认 false（零 token、不检索 KB、不调 LLM）。
     """
     text: str | None = None
+    text_source: Literal["iquant_log"] | None = None
     ldate: str = ""
     errcode: int = 0
     lsection: str = ""
@@ -130,6 +132,22 @@ def _require_source(svc, source):
         raise HTTPException(404, "未知错误来源：%s（可选：%s）"
                             % (source, "、".join(sources)))
     return sources[source]
+
+
+_IQUANT_ERROR_HEADER = re.compile(
+    r"(?m)^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[^\]\r\n]*\][^\r\n]*\[ERROR\]"
+)
+
+
+def _text_record(req: DiagnoseRequest) -> dict:
+    rec = {"text": req.text or "", "ldate": req.ldate,
+           "errcode": req.errcode, "lsection": req.lsection}
+    source = req.text_source
+    if source:
+        if len(_IQUANT_ERROR_HEADER.findall(rec["text"])) > 1:
+            raise HTTPException(422, "请每次粘贴一条 iQuant ERROR 首行及其堆栈")
+        rec.update(source=source, input_mode="text")
+    return rec
 
 
 def _rec_summary(rec: dict) -> dict:
@@ -226,6 +244,8 @@ def diagnose(req: DiagnoseRequest, request: Request):
                  "拒绝升级；如需升级请由部署方开启允许位")
 
     if req.record and req.record.source:
+        if req.text_source:
+            raise HTTPException(422, "请在粘贴技术日志和从来源取数中选择一种方式")
         # record 模式：从 GaussDB 错误表取数
         src = _require_source(svc, req.record.source)
         key = dict(req.record.key or {})
@@ -240,8 +260,7 @@ def diagnose(req: DiagnoseRequest, request: Request):
         if rec is None:
             raise HTTPException(404, "记录不存在：%s %s" % (req.record.source, key))
     else:
-        rec = {"text": req.text or "", "ldate": req.ldate,
-               "errcode": req.errcode, "lsection": req.lsection}
+        rec = _text_record(req)
 
     if not (rec.get("text") or "").strip():
         raise HTTPException(422, "text 为空：请提供报错文本或有效的取数主键")
@@ -271,8 +290,7 @@ def batch_diagnose(req: BatchDiagnoseRequest, request: Request):
                 raise HTTPException(
                     409, "当前部署未启用 LLM 升级能力，条目 %s 的 escalate=true 被拒绝"
                          % (it.text or "")[:40])
-            recs.append({"text": it.text or "", "ldate": it.ldate,
-                         "errcode": it.errcode, "lsection": it.lsection})
+            recs.append(_text_record(it))
             flags.append(it.escalate)
         keep = [i for i, r in enumerate(recs) if r["text"].strip()]
         recs = [recs[i] for i in keep]

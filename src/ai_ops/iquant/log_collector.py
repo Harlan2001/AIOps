@@ -137,6 +137,7 @@ def build_record(parsed, service_name):
     type_id, _cn = classify(parsed)
     return {
         "text": render_text(parsed, service_name),
+        "log_event": "\n".join(part for key in ("header", "body") if (part := parsed.get(key))),
         "ldate": _business_date(parsed),
         "errcode": 0,
         "lsection": "",

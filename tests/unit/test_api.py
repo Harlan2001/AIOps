@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ai_ops.api import app
+from ai_ops.store.diag_repo import build_entry
 
 
 @pytest.fixture(scope="module")
@@ -93,6 +94,22 @@ def test_diagnose_default_rule_only_zero_token(client, svc):
 def test_diagnose_empty_text_422(client):
     r = client.post("/v1/diagnose", json={"text": ""})
     assert r.status_code == 422
+
+
+def test_iquant_llm_unavailable_preserves_partial_finding(client, svc, monkeypatch):
+    monkeypatch.setattr(svc, "_persist", lambda *_: None)
+    monkeypatch.setattr(svc, "llm", FakeLLM(ok=False))
+    monkeypatch.setattr(svc, "escalation_allowed", lambda: True)
+    event = ("[front] [ERROR] pricing failed\njava.lang.NullPointerException\n"
+             "\tat com.kingstar.ceres.front.PriceService.getPrice(PriceService.java:24)")
+    response = client.post("/v1/diagnose", json={
+        "text_source": "iquant_log", "text": event, "escalate": True})
+    assert response.status_code == 200
+    result = response.json()
+    assert not result["escalated"]
+    assert "保留日志规则结果" in result["source"]
+    assert "空引用" in result["answer"]["root"]
+    assert result["rule_res"]["finding"]["status"] == "partial"
 
 
 def test_diagnose_unknown_source_404(client):

@@ -86,3 +86,63 @@ types:
     keywords: ["协议反序列化失败", "protobuf反序列化失败"]
     err_codes: []
     runbook: rb_iquant_log_protobuf
+
+  - id: iquant_log_kexception
+    title: ks-flow 工作流异常排查
+    severity: error
+    self_evidence: false
+    keywords: ["ks.fintech.framework.core.exception.KException:","ks.fintech.framework.core.exception.KRuntimeException:"]
+    runbook: rb_iquant_log_kexception
+
+  - id: iquant_log_service_exception
+    title: 量化平台 ServiceException 排查
+    severity: error
+    self_evidence: false
+    keywords: ["com.kingstar.quant.common.error.ServiceException:"]
+    runbook: rb_iquant_log_service_exception
+
+  - id: iquant_log_business_exception
+    title: BusinessException 异常排查
+    severity: error
+    self_evidence: false
+    keywords: ["BusinessException:"]
+    runbook: rb_iquant_log_business_exception
+
+  - id: iquant_log_app_exception
+    title: AppException 异常排查
+    severity: error
+    self_evidence: false
+    keywords: ["AppException:"]
+    runbook: rb_iquant_log_app_exception
+
+
+  - id: iquant_log_null_pointer
+    title: Java 空引用
+    severity: error
+    self_evidence: true
+    keywords: ["NullPointerException"]
+    match_regex: '(?m)^[ \t]*(?:Caused by: )?(?:java\.lang\.)?NullPointerException(?::|[ \t]*\r?$)'
+    runbook: rb_iquant_log_null_pointer
+
+  - id: iquant_log_query_expected_record_missing
+    title: 查询未返回预期记录
+    severity: error
+    self_evidence: true
+    keywords: ["org.springframework.dao.EmptyResultDataAccessException:"]
+    match_regex: '(?m)^[ \t]*(?:Caused by: )?org\.springframework\.dao\.EmptyResultDataAccessException:[^\r\n]*expected [1-9]\d*, actual 0'
+    runbook: rb_iquant_log_query_expected_record_missing
+
+  - id: iquant_log_db_not_null_constraint
+    title: 数据库非空约束拒绝写入
+    severity: error
+    self_evidence: true
+    keywords: ["null value in column","violates not-null constraint"]
+    match_all: true
+    match_regex: '(?m)null value in column "[^"\r\n]+"(?: of relation "[^"\r\n]+")? violates not-null constraint'
+    runbook: rb_iquant_log_db_not_null_constraint
+  - id: iquant_log_unclassified
+    title: 未识别 iQuant 技术异常
+    severity: error
+    self_evidence: false
+    keywords: []
+    runbook: rb_iquant_log_unclassified

@@ -65,9 +65,9 @@ def _anomaly_cond():
 
 
 def _realtime_cond():
-    """实时监控来源：Dimple（dimple_ 前缀）或 iQuant（iquant_ 前缀），两者前缀均为 7 字符。"""
+    """实时监控包含 Dimple 来源及自动采集的 iQuant 来源。"""
     return ("(SUBSTR(source, 1, 7) = 'dimple_' "
-            "OR SUBSTR(source, 1, 7) = 'iquant_')")
+            "OR (SUBSTR(source, 1, 7) = 'iquant_' AND trigger_type = 'scheduled'))")
 
 
 # ---- 业务条线（一级分类）：按来源归属 ----
@@ -165,7 +165,7 @@ def build_entry(rec, out, trigger_type, batch_id=None,
     return {
         "batch_id": batch_id,
         "trigger_type": trigger_type,
-        "input_mode": "record" if source else "text",
+        "input_mode": rec.get("input_mode") or ("record" if source else "text"),
         "source": source,
         "business_date": business_date,
         "error_text": text,

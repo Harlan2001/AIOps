@@ -1,0 +1,20 @@
+id: rb_iquant_log_db_not_null_constraint
+title: 数据库非空约束拒绝写入
+extra_params:
+  null_column:
+    regex: 'null value in column "([^"\r\n]+)"'
+    evidence_label: 非空字段
+  table:
+    regex: 'null value in column "[^"\r\n]+" of relation "([^"\r\n]+)"'
+    evidence_label: 目标表
+steps: []
+finding:
+  requires: ["null_column"]
+  pending:
+    - "确认关联业务记录、写入参数和事务最终状态。"
+  recovery:
+    - "用有效输入复测原操作，核对事务结果和目标记录。"
+default:
+  root: "数据库因 {null_column} 为空拒绝了写入。"
+  action:
+    - "按调用链核对该列的字段映射、写入参数和业务数据来源，确认空值在何处形成。"

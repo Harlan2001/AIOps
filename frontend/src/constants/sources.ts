@@ -63,6 +63,7 @@ export const LOG_SOURCES: SourceOption[] = [
   ...DIAGNOSE_SOURCES,
   ...DIMPLE_SOURCES,
   ...IQUANT_SOURCES,
+  { id: 'iquant_log', label: 'iQuant 技术日志' },
 ]
 export const SOURCE_LABELS: Record<string, string> = Object.fromEntries(
   LOG_SOURCES.map((item) => [item.id, item.label]),

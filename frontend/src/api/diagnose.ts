@@ -4,6 +4,7 @@ import type { BatchResponse, DiagnosisResult } from '@/types/contract'
 
 export interface DiagnosePayload {
   text?: string
+  text_source?: 'iquant_log'
   ldate?: string
   errcode?: number
   lsection?: string

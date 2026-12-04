@@ -1,0 +1,13 @@
+# 源码：strategy-module VS.2.0.8-POC @ 77c34b1e5509，QtBizBackTestRequestServiceImpl.java:243 有策略信息存在性检查。
+# 补充出处：factor-module VF.2.0.8-POC @ 4a4a9375f04a，DownloadCenterController.java:75、83 检查登录及文件 ID。
+# 已知示例来自量化仓库。部署清单中的 quant-support 属 C 类，本次 A 类现场样本未核验对应事件。
+id: rb_iquant_log_service_exception
+title: 量化平台 ServiceException 排查
+steps: []
+default:
+  root: "量化平台 ServiceException 可能记录业务条件检查失败或下游返回的错误。按完整类名、消息和模块中的抛出点核实，当前证据仅支持排查方向。"
+  action:
+    - "按实际报错服务和异常调用点核对请求对象、策略或回测记录。消息涉及会话时，核对当时的登录状态。"
+    - "回测请求报‘策略信息不存在’时，核对请求引用的策略及当前环境中的策略记录。下载中心报‘用户未登录’或‘下载文件ID不能为空’时，分别核对会话和请求中的文件 ID。"
+    - "若代码将下游返回消息包装成 ServiceException，继续关联下游同次调用和响应。"
+    - "修正已确认的问题后，按业务入口核对查询或任务状态，确认结果符合原请求。"

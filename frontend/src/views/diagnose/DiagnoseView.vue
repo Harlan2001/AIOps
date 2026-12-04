@@ -12,6 +12,7 @@ import type { DiagnosisResult } from '@/types/contract'
 
 const mode = ref<'text' | 'record'>('text')
 const text = ref('')
+const textSource = ref<'default' | 'iquant_log'>('default')
 const ldate = ref('')
 const source = ref(DIAGNOSE_SOURCES[0].id)
 const date = ref('')
@@ -124,6 +125,7 @@ async function run() {
     if (mode.value === 'text') {
       response = await diagnose({
         text: text.value.trim(),
+        text_source: textSource.value === 'iquant_log' ? textSource.value : undefined,
         ldate: ldate.value || undefined,
         escalate: escalate.value,
       })
@@ -157,6 +159,7 @@ function clearForm() {
   generation += 1
   loading.value = false
   text.value = ''
+  textSource.value = 'default'
   ldate.value = ''
   date.value = ''
   keyText.value = ''
@@ -189,6 +192,15 @@ function clearForm() {
 
         <a-form layout="vertical" @submit.prevent="run">
           <template v-if="mode === 'text'">
+            <a-form-item label="日志来源">
+              <a-select
+                v-model:value="textSource"
+                :options="[
+                  { value: 'default', label: '默认诊断' },
+                  { value: 'iquant_log', label: 'iQuant 技术日志' },
+                ]"
+              />
+            </a-form-item>
             <a-form-item label="报错文本" required :validate-status="errors.text ? 'error' : ''" :help="errors.text">
               <a-textarea
                 v-model:value="text"
@@ -196,7 +208,8 @@ function clearForm() {
                 placeholder="例如：ORA-00001: unique constraint ..."
                 @input="delete errors.text"
               />
-              <p class="field-hint">可粘贴完整错误栈，原始文本只用于本次诊断，不会写入浏览器存储。</p>
+              <p v-if="textSource === 'iquant_log'" class="field-hint">请粘贴一条 ERROR 首行及堆栈，可附同次 INFO。</p>
+              <p v-else class="field-hint">可粘贴完整错误栈，原始文本不会写入浏览器存储。</p>
             </a-form-item>
             <a-form-item label="业务日期（可选）" :validate-status="errors.ldate ? 'error' : ''" :help="errors.ldate">
               <a-date-picker
@@ -277,7 +290,7 @@ function clearForm() {
             <span class="card-title"><span class="step">2</span>诊断报告</span>
           </template>
           <template v-if="loading && !result">
-            <a-alert type="info" show-icon message="正在执行规则识别与查库取证，请稍候" class="loading-notice" />
+            <a-alert type="info" show-icon message="正在分析报错和取证，请稍候" class="loading-notice" />
             <a-skeleton active :paragraph="{ rows: 9 }" />
           </template>
           <template v-else>

@@ -5,6 +5,7 @@ import { CopyOutlined } from '@ant-design/icons-vue'
 
 import StatusTag from '@/components/StatusTag.vue'
 import type { DiagnosisResult, EvidenceRow } from '@/types/contract'
+import { writeClipboard } from '@/utils/clipboard'
 import { formatBusinessDate, formatConfidence } from '@/utils/diagnosis'
 import { labelNull } from '@/utils/label'
 
@@ -16,7 +17,10 @@ const props = withDefaults(defineProps<{
 })
 
 const ruleRes = computed(() => props.result.rule_res)
+const isIquantLog = computed(() => ruleRes.value?.type?.id?.startsWith('iquant_log_') ?? false)
 const answer = computed(() => props.result.answer)
+const finding = computed(() => ruleRes.value?.finding)
+const actions = computed(() => (answer.value?.actions ?? []).map(detail => ({ title: "", detail })))
 const evidence = computed(() => ruleRes.value?.evidence ?? [])
 const missingParams = computed(() => ruleRes.value?.missing_params ?? [])
 const sqlErrors = computed(() => ruleRes.value?.sql_errors ?? [])
@@ -60,34 +64,13 @@ function evidenceRows(cols?: string[], rows?: unknown[][]) {
 }
 
 function evidenceStatus(ev: EvidenceRow) {
+  if (ev.r?.status === 'not_run' || ev.r?.status === 'not_configured') {
+    return { label: '待取证', tone: 'warning' as const }
+  }
   if (ev.r?.status === 'ok') return { label: '已完成', tone: 'success' as const }
   if (ev.r?.status === 'error') return { label: '取证失败', tone: 'error' as const }
   if (ev.r?.status === 'missing_params') return { label: '缺少参数', tone: 'warning' as const }
   return { label: ev.r?.status || '状态未知', tone: 'neutral' as const }
-}
-
-async function writeClipboard(value: string) {
-  if (navigator.clipboard && window.isSecureContext) {
-    try {
-      await navigator.clipboard.writeText(value)
-      return
-    } catch {
-      // 内网 HTTP 或浏览器拒绝授权时，继续尝试兼容复制方式。
-    }
-  }
-  const textarea = document.createElement('textarea')
-  textarea.value = value
-  textarea.readOnly = true
-  textarea.setAttribute('aria-hidden', 'true')
-  textarea.style.position = 'fixed'
-  textarea.style.opacity = '0'
-  document.body.appendChild(textarea)
-  textarea.select()
-  try {
-    if (!document.execCommand('copy')) throw new Error('copy command failed')
-  } finally {
-    textarea.remove()
-  }
 }
 
 async function copyConclusion() {
@@ -95,10 +78,13 @@ async function copyConclusion() {
     `诊断结论：${answer.value?.root || '暂无明确根因'}`,
     `置信度：${formatConfidence(answer.value?.confidence)}`,
     `结论来源：${props.result.source || sourceLabel.value}`,
+    ...(finding.value?.fields.map(({ label, value }) => `${label}：${value}`) ?? []),
+    ...(finding.value?.pending.length ? ['待查证', ...finding.value.pending] : []),
     '处理建议：',
-    ...(answer.value?.actions.length
-      ? answer.value.actions.map((action, index) => `${index + 1}. ${action}`)
+    ...(actions.value.length
+      ? actions.value.map(({ title, detail }, index) => `${index + 1}. ${title ? `${title}。` : ''}${detail}`)
       : ['暂无具体处理建议，请结合证据人工确认。']),
+    ...(finding.value?.recovery.length ? ['恢复验证', ...finding.value.recovery] : []),
   ]
   try {
     await writeClipboard(lines.join('\n'))
@@ -115,7 +101,8 @@ async function copyConclusion() {
       <div class="hero-topline">
         <div class="report-tags">
           <StatusTag :label="sourceLabel" :tone="sourceTone" />
-          <StatusTag v-if="ruleRes?.class" :status="ruleRes.class" />
+          <StatusTag v-if="isIquantLog" label="iQuant 技术日志" />
+          <StatusTag v-else-if="ruleRes?.class" :status="ruleRes.class" />
           <a-tag v-if="ruleRes?.type?.title" color="blue">{{ ruleRes.type.title }}</a-tag>
           <a-tag v-if="answer?.match_kind === 'synonym'" color="cyan">口语化语义召回</a-tag>
           <a-tag v-else-if="answer?.match_kind === 'fuzzy'" color="orange">模糊匹配·建议复核</a-tag>
@@ -131,7 +118,7 @@ async function copyConclusion() {
           <p v-if="ruleRes?.verdict" class="verdict">{{ ruleRes.verdict }}</p>
         </div>
         <div v-if="answer?.confidence !== null && answer?.confidence !== undefined" class="confidence">
-          <span>诊断置信度</span>
+          <span>{{ isIquantLog && !result.escalated ? '规则匹配置信度' : '诊断置信度' }}</span>
           <strong>{{ formatConfidence(answer.confidence) }}</strong>
           <a-progress
             :percent="confidencePercent"
@@ -141,6 +128,28 @@ async function copyConclusion() {
             :stroke-width="6"
           />
         </div>
+      </div>
+    </section>
+
+    <section v-if="finding" class="report-section" aria-labelledby="diagnosis-location">
+      <div class="section-heading">
+        <h3 id="diagnosis-location">具体定位</h3>
+        <StatusTag
+          :label="finding.status === 'observed' ? '日志已确认报错' : '待补充证据'"
+          :tone="finding.status === 'observed' ? 'success' : 'warning'"
+        />
+      </div>
+      <dl v-if="finding.fields.length" class="finding-fields">
+        <div v-for="field in finding.fields" :key="field.label">
+          <dt>{{ field.label }}</dt>
+          <dd>{{ field.value }}</dd>
+        </div>
+      </dl>
+      <div v-if="finding.pending.length">
+        <h4>待查证</h4>
+        <ul class="finding-list">
+          <li v-for="item in finding.pending" :key="item">{{ item }}</li>
+        </ul>
       </div>
     </section>
 
@@ -175,18 +184,31 @@ async function copyConclusion() {
           <span class="section-eyebrow">下一步</span>
           <h3 id="diagnosis-actions">建议这样处理</h3>
         </div>
-        <span v-if="answer?.actions.length" class="action-count">{{ answer.actions.length }} 项建议</span>
+        <span v-if="actions.length" class="action-count">{{ actions.length }} 项建议</span>
       </div>
-      <ol v-if="answer?.actions.length" class="action-list">
-        <li v-for="(action, index) in answer.actions" :key="index">
+      <ol v-if="actions.length" class="action-list">
+        <li v-for="(action, index) in actions" :key="index">
           <span class="action-number">{{ index + 1 }}</span>
-          <span>{{ action }}</span>
+          <div>
+            <strong v-if="action.title" class="action-title">{{ action.title }}</strong>
+            <span>{{ action.detail }}</span>
+          </div>
         </li>
       </ol>
       <a-empty v-else description="暂无规则处置动作，请结合证据人工确认" />
       <p v-if="answer?.evidence_note" class="evidence-note">
         <strong>判断依据：</strong>{{ answer.evidence_note }}
       </p>
+    </section>
+
+    <section v-if="finding?.recovery.length" class="report-section" aria-labelledby="diagnosis-recovery">
+      <div class="section-heading">
+        <h3 id="diagnosis-recovery">恢复验证</h3>
+        <StatusTag label="待验证" tone="neutral" />
+      </div>
+      <ul class="finding-list">
+        <li v-for="item in finding.recovery" :key="item">{{ item }}</li>
+      </ul>
     </section>
 
     <section class="report-section">
@@ -206,6 +228,7 @@ async function copyConclusion() {
               <StatusTag v-bind="evidenceStatus(item)" />
             </div>
           </template>
+          <p v-if="item.r?.message">{{ item.r.message }}</p>
           <a-alert
             v-if="item.r?.status === 'missing_params'"
             type="warning"
@@ -225,7 +248,7 @@ async function copyConclusion() {
             :scroll="{ x: 'max-content' }"
             row-key="__index"
           />
-          <a-empty v-else description="本步骤没有返回数据行" />
+          <a-empty v-else-if="!item.r?.message" description="本步骤没有返回数据行" />
         </a-collapse-panel>
       </a-collapse>
       <a-empty v-else description="该结果没有取证明细" />
@@ -247,7 +270,7 @@ async function copyConclusion() {
         <dl class="report-metadata">
           <div><dt>业务日期</dt><dd>{{ formatBusinessDate(result.ldate) }}</dd></div>
           <div><dt>调用位置</dt><dd>{{ result.loc || '—' }}</dd></div>
-          <div><dt>问题分类</dt><dd>{{ labelNull(ruleRes?.class) }}</dd></div>
+          <div><dt>问题分类</dt><dd>{{ isIquantLog ? 'iQuant 技术日志' : labelNull(ruleRes?.class) }}</dd></div>
           <div><dt>问题类型</dt><dd>{{ ruleRes?.type?.title || labelNull(ruleRes?.type?.id) }}</dd></div>
           <div class="metadata-wide"><dt>结论来源</dt><dd>{{ result.source || sourceLabel }}</dd></div>
           <div v-if="showInput" class="metadata-wide"><dt>原始报错</dt><dd class="raw-input">{{ result.text || '—' }}</dd></div>
@@ -369,6 +392,31 @@ h2 {
   flex-direction: column;
   gap: 10px;
   list-style: none;
+}
+
+.finding-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 12px 20px;
+  margin: 0 0 12px;
+}
+
+.finding-fields dt {
+  font-weight: 600;
+}
+
+.finding-fields dd {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.finding-list {
+  margin: 0;
+  padding-inline-start: 20px;
+}
+
+.action-title {
+  display: block;
 }
 
 .action-list li {
