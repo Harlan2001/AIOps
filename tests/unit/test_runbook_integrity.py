@@ -43,11 +43,11 @@ def test_registry_yamls_loadable():
 # ---------- 2) types <-> runbooks 映射 ----------
 
 def test_types_runbook_mapping_complete(runbooks):
-    # 通用 errors.yaml 25 类 + iQuant 事中风控 7 类 + iQuant 日志技术报错 9 类
+    # 通用 errors.yaml 25 类 + iQuant 事中风控 7 类 + iQuant 日志技术报错 10 类
     types = [
         t for _name in ("errors.yaml", "iquant_errors.yaml", "iquant_log_errors.yaml")
         for t in yaml.safe_load((RULES / _name).read_text(encoding="utf-8"))["types"]]
-    assert len(types) == 41  # 基线 25 + iQuant 7 + 日志 9
+    assert len(types) == 42  # 基线 25 + iQuant 7 + 日志 10（含 protobuf）
     missing = [t["id"] for t in types if t.get("runbook") not in runbooks]
     assert missing == [], f"types 引用不存在的 runbook: {missing}"
     # 无多余 runbook：每个文件都必须被某个 type 引用

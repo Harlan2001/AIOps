@@ -1,0 +1,89 @@
+# iQuant 开盘前健康检查配置（bis / commons / front / risk）
+# 用法：复制本文件为 iquant_preopen.yaml，按需修改；真实文件可能含口令，不入库，由部署方注入。
+#   copy config\iquant_preopen.yaml.example config\iquant_preopen.yaml
+# 也可用环境变量 AIOPS_IQUANT_PREOPEN_* 覆盖（建议口令走环境变量，不写明文）。
+#
+# 检查方式（双通道）：
+#   - 健康：HTTP 拉取各服务 /actuator/health，判定整体 status 与关键组件（db/consul/config）；
+#   - 初始化：经 SSH 读取当日 xxl-job 任务记录，按 JobThread 分组，成功 end 优先、
+#     无 end 但命中失败标志则判失败；不硬编码“必须出现的任务”，critical_jobs 留空即通用扫描。
+
+# 功能总开关。false（默认）不启动；true 时 FastAPI 启动注册开盘前定时检查。
+enabled: false
+
+# 开盘前检查时间（本地时间 HH:MM）。银行间 09:00 开盘，提前 10 分钟即 08:50。
+# 定时任务内部还会校验交易日，非交易日（周末/节假日）自动跳过。
+check_time: "08:50"
+
+# actuator HTTP 调用超时（秒），超时即转 SSH 兜底。
+http_timeout_seconds: 5
+
+# 进程启动未超此时长（秒）且当日尚无 xxl 任务记录时，init 判为 initializing 而非 unknown。
+init_window_seconds: 120
+
+# 判定整体健康时必须为 UP 的关键组件；任一非 UP 即 degraded。
+critical_components:
+  - "db"
+  - "consul"
+  - "clientConfigServer"
+
+# 任务成功标志正则（同一 JobThread 内命中即视为该任务成功，优先级高于失败标志）。
+success_pattern: "job end"
+# 任务失败标志正则（无成功 end 且命中即判失败）。
+failure_pattern: "任务异常|job error|任务失败|job failed|执行失败"
+# 误报排除：一行同时包含下列全部子串时视为成功（如 errorCode=200000 却被打成 ERROR）。
+false_positive_markers:
+  - "errorCode = 200000"
+  - "errorMsg = 成功"
+
+defaults:
+  port: 22
+  username: "admin"
+  # 口令建议用环境变量 AIOPS_IQUANT_PREOPEN_PASSWORD 注入，不在此留明文。
+  password: ""
+  key_filename: ""
+  timeout: 15
+
+targets:
+  - name: "bis"
+    host: "10.242.184.51"
+    http_base: "http://10.242.184.51:9050"
+    health_path: "/actuator/health"
+    process_match: "com.kingstar.ceres.bis.Application"
+    expected_ports:
+      - 9050
+    runtime_log: "/home/admin/logs/bis/runtime.log"
+    # bis 有独立 xxl 本地日志目录（按日期子目录），配置后优先读取 handleCode。
+    xxl_log_dir: "/home/admin/data/xxl-job/pricinganalysis"
+    # 关键任务清单：留空则通用扫描当日全部 xxl 任务；业务确认后可填 handler 简单名。
+    critical_jobs: []
+
+  - name: "commons"
+    host: "10.242.184.49"
+    http_base: "http://10.242.184.49:9600"
+    health_path: "/actuator/health"
+    process_match: "com.kingstar.ceres.commons.Application"
+    expected_ports:
+      - 9600
+    runtime_log: "/home/admin/app/ceres_fiims_commons/logs/commons/runtime.log"
+    critical_jobs: []
+
+  - name: "front"
+    host: "10.242.184.49"
+    http_base: "http://10.242.184.49:9640"
+    health_path: "/actuator/health"
+    process_match: "com.kingstar.ceres.front.Application"
+    expected_ports:
+      - 9640
+    runtime_log: "/home/admin/app/ceres_fiims_front/log/front/runtime.log"
+    critical_jobs: []
+
+  - name: "risk"
+    host: "10.242.184.49"
+    http_base: "http://10.242.184.49:9610"
+    health_path: "/actuator/health"
+    process_match: "com.kingstar.ceres.risk.Application"
+    expected_ports:
+      - 9610
+    runtime_log: "/home/admin/app/ceres_fiims_risk/logs/risk/runtime.log"
+    critical_jobs: []

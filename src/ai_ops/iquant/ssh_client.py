@@ -71,7 +71,46 @@ class SshLogClient:
             st = self._sftp.stat(path)
         except Exception as e:
             raise SshLogError("stat 失败 %s：%s" % (path, e)) from e
-        return int(st.st_size), int(getattr(st, "st_ino", 0) or 0)
+        size = int(st.st_size)
+        inode = int(getattr(st, "st_ino", 0) or 0)
+        if inode <= 0:
+            # 部分 SFTP 服务不回传 inode（恒为 0），回退 shell stat 取真实 inode，
+            # 保证轮转检测与指纹分代可靠；回退失败不致命，退化为仅靠大小截断判断。
+            inode = self._shell_inode(path)
+        return size, inode
+
+    def _shell_inode(self, path):
+        """经 shell stat 取真实 inode（SFTP 不回传时的回退路径）。"""
+        try:
+            _in, out, _err = self._client.exec_command(
+                "stat -c %i " + self._shell_quote(path), timeout=self.timeout)
+            txt = out.read().decode("utf-8", "replace").strip()
+            return int(txt) if txt.isdigit() else 0
+        except Exception:
+            return 0
+
+    def exec_shell(self, command, timeout=None):
+        """执行远程 shell 命令，返回 (exit_code, stdout, stderr) 文本。
+
+        供主动探测（进程/监听端口/本地健康端点）使用，复用已建立的 SSH
+        连接，不额外打开通道；命令字符串由调用方经 _shell_quote 安全拼接。
+        超时或连接异常统一抛 SshLogError，不泄漏 paramiko 异常。
+        """
+        self._ensure()
+        wait = int(timeout or self.timeout)
+        try:
+            _in, out, err = self._client.exec_command(command, timeout=wait)
+            exit_code = out.channel.recv_exit_status()
+            stdout = out.read().decode("utf-8", "replace")
+            stderr = err.read().decode("utf-8", "replace")
+        except Exception as e:
+            raise SshLogError("远程命令执行失败：%s" % e) from e
+        return int(exit_code), stdout, stderr
+
+    @staticmethod
+    def _shell_quote(value):
+        """单引号包裹并转义内部单引号，防止路径特殊字符破坏 shell 命令。"""
+        return "'" + str(value).replace("'", "'\"'\"'") + "'"
 
     def read_range(self, path, offset, length):
         """从 offset 读取至多 length 字节（循环读满），返回 bytes。"""

@@ -77,3 +77,12 @@ types:
     keywords: ["下游服务调用失败"]
     err_codes: []
     runbook: rb_iquant_log_downstream
+
+  - id: iquant_log_protobuf
+    title: 协议反序列化失败
+    severity: error
+    self_evidence: true
+    # 渲染文本开头是“协议反序列化失败”，消息体含“protobuf反序列化失败”，两者都可命中。
+    keywords: ["协议反序列化失败", "protobuf反序列化失败"]
+    err_codes: []
+    runbook: rb_iquant_log_protobuf

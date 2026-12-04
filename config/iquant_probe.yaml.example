@@ -1,0 +1,75 @@
+# iQuant 服务状态主动探测配置（初始化状态 / health check / 可交易状态）
+# 用法：复制本文件为 iquant_probe.yaml，按需修改；真实文件可能含口令，不入库，由部署方注入。
+#   copy config\iquant_probe.yaml.example config\iquant_probe.yaml
+# 也可用环境变量 AIOPS_IQUANT_PROBE_* 覆盖（建议口令走环境变量，不写明文）。
+#
+# 结构：顶层总开关 + defaults（连接/判定默认值，各 target 继承）+ targets（被探测服务）。
+# 探测方式（无标准健康端点时的推断模式）：
+#   - 进程：ps 命令行按 process_match 子串匹配（主类名 / jar 名 / 部署目录，需能唯一识别）；
+#   - 端口：ss 监听端口与 expected_ports 比对；
+#   - 初始化：日志尾部按 ready/failure 标志判定，并结合进程启动时长（init_window_seconds）。
+
+# 主动探测总开关。
+#   false（默认）：不启动探测，服务行为与现状一致；
+#   true ：FastAPI 启动时创建定时任务，按 interval_minutes 周期性探测并更新最新态。
+enabled: false
+
+# 探测间隔（分钟），调度器读取此顶层值。
+interval_minutes: 1
+
+defaults:
+  port: 22
+  username: "admin"
+  # 口令建议用环境变量 AIOPS_IQUANT_PROBE_PASSWORD 注入，不在此留明文。
+  password: ""
+  # 私钥登录时填写密钥路径（与密码二选一，留空则用密码）。
+  key_filename: ""
+  timeout: 15
+  # 进程启动后该窗口（秒）内且日志无就绪标志 → 判定“初始化中”；超过窗口推定稳定运行。
+  init_window_seconds: 120
+  # 读取日志尾部的字节数，用于查找启动完成/失败标志。
+  log_tail_bytes: 65536
+  # 日志尾部命中任一子串即判定初始化就绪。
+  ready_markers:
+    - "Started Application"
+    - "启动完成"
+    - "初始化完成"
+  # 日志尾部命中任一子串即判定初始化失败。
+  failure_markers:
+    - "APPLICATION FAILED TO START"
+    - "启动失败"
+    - "BeanCreationException"
+
+# 被探测服务列表，下面为不同形态的示例，部署时按实际替换为全部服务。
+targets:
+  # ① 主类名匹配（标准 Spring Boot，主类唯一）。
+  - name: "fiims-clear"
+    host: "10.242.184.49"
+    group: "FIIMS"
+    process_match: "com.kingstar.ceres.clear.Application"
+    expected_ports:
+      - 9650
+      - 9992
+      - 32000
+    log_file: "/home/admin/app/ceres_fiims_clear/logs/clear/runtime.log"
+    trade_critical: false
+
+  # ② jar 名匹配（-jar 启动或主类不唯一时，用能唯一识别的 jar 名）。
+  - name: "sswap"
+    host: "10.242.184.51"
+    group: "FICC"
+    process_match: "sswap-service-dev"
+    expected_ports:
+      - 9140
+    log_file: "/home/admin/app/ceres_ficc_sswap/logs/application.log"
+    # 交易关键服务：可交易状态要求交易时段内所有 trade_critical 服务均 UP。
+    trade_critical: true
+
+  # ③ 部署目录匹配（当前未运行、无固定端口时，用部署目录名识别，端口留空）。
+  - name: "ceres-credit-lending"
+    host: "10.242.184.51"
+    group: "FICC"
+    process_match: "ceres_ficc_credit_lending"
+    expected_ports: []
+    log_file: "/home/admin/app/ceres_ficc_credit_lending/logs/application.log"
+    trade_critical: false

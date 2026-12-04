@@ -22,6 +22,8 @@ _ENV_PREFIX = {
     "dimple": "AIOPS_DIMPLE_",
     "iquant": "AIOPS_IQUANT_",
     "iquant_log": "AIOPS_IQUANT_LOG_",
+    "iquant_probe": "AIOPS_IQUANT_PROBE_",
+    "iquant_preopen": "AIOPS_IQUANT_PREOPEN_",
 }
 
 # 允许被环境变量覆盖的字段（值为环境变量后缀，统一大写下划线）
@@ -57,12 +59,22 @@ _OVERRIDES = {
                    "interval_minutes": "INTERVAL_MINUTES",
                    "service_name": "SERVICE_NAME",
                    "max_bytes_per_run": "MAX_BYTES_PER_RUN"},
+    # 主动探测：targets/ready_markers 等列表与结构走 YAML，口令走环境变量。
+    "iquant_probe": {"enabled": "ENABLED", "interval_minutes": "INTERVAL_MINUTES",
+                     "timeout": "TIMEOUT", "init_window_seconds": "INIT_WINDOW_SECONDS",
+                     "log_tail_bytes": "LOG_TAIL_BYTES"},
+    # 开盘前检查：targets/正则等结构走 YAML，口令走环境变量，check_time 为字符串。
+    "iquant_preopen": {"enabled": "ENABLED", "check_time": "CHECK_TIME",
+                       "http_timeout_seconds": "HTTP_TIMEOUT_SECONDS",
+                       "init_window_seconds": "INIT_WINDOW_SECONDS",
+                       "timeout": "TIMEOUT"},
 }
 
 _BOOL = {"enabled", "execute_kb_sql", "allow_escalation", "handle_closed"}
 _INT = {"timeout", "top", "port", "interval_minutes",
         "lookback_days", "batch_size", "page_size",
-        "max_pages", "recent_keep", "max_bytes_per_run"}
+        "max_pages", "recent_keep", "max_bytes_per_run",
+        "init_window_seconds", "log_tail_bytes", "http_timeout_seconds"}
 
 
 def _coerce(key, value):
