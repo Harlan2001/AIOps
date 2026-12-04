@@ -74,3 +74,14 @@ targets:
     service_name: "fiims-pricer"    # 与 name 不同时才需要写
     files:
       - "/home/admin/app/fiims_pricer/logs/application.log"
+
+# 手工诊断的只读历史日志补证。填写部署方授权的单个 BIS 日志文件的绝对路径。
+# 也可用 AIOPS_IQUANT_LOG_ARCHIVE_FILE 设置。为空时只使用提交的日志。
+archive_file: ""
+# 可选的已授权应用日志，用于关联风控结果查询和网关访问记录。
+risk_archive_file: ""
+gateway_archive_file: ""
+# 可挂载正在写入的受权只读日志，取证时读取文件末尾。
+bis_live_file: ""
+risk_live_file: ""
+gateway_live_file: ""

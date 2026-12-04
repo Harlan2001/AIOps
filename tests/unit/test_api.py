@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ai_ops.api import app
+from ai_ops.engine import iquant_log_archive
 from ai_ops.store.diag_repo import build_entry
 
 
@@ -128,6 +129,81 @@ def test_diagnose_iquant_multiple_errors_422(client):
         "text_source": "iquant_log", "text": f"{RDI_LOG}\n{RDI_LOG}"})
     assert response.status_code == 422
     assert "一条 iQuant ERROR" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("text_source", ["iquant_log", None])
+def test_diagnose_bis_missing_request_parameter(client, svc, monkeypatch, text_source):
+    monkeypatch.setattr(svc, "_persist", lambda *_: None)
+    resolver = ("org.springframework.web.method.annotation.RequestParamMethodArgumentResolver."
+                "handleMissingValueInternal(RequestParamMethodArgumentResolver.java:218)")
+    exception = "org.springframework.web.bind.MissingServletRequestParameterException"
+    event = (
+        "[2026-12-02 16:51:56.148 +0800] [DEV] [bis] [101] [http-exec-8] [] [trace1] [] "
+        "[/v1/inst/bank_party_info/query] [ERROR] com.kingstar.ceres.bis.config.GlobalExceptionHandler 19 :\n"
+        f"{exception}: Required request parameter 'instId' for method parameter type String "
+        f"is not present\n\tat {resolver}"
+    )
+    response = client.post("/v1/diagnose", json={
+        "text_source": text_source, "text": event, "include_report": True})
+    assert response.status_code == 200
+    result = response.json()
+    assert result["rule_res"]["runbook"] == "rb_iquant_log_bis_missing_request_parameter"
+    assert not result["escalated"]
+    assert "instId" in result["answer"]["root"]
+    rows = dict(result["rule_res"]["evidence"][0]["r"]["rows"])
+    assert rows["缺失参数"] == "instId"
+    assert rows["异常类型"] == exception
+    assert rows["失败位置"] == resolver
+    assert rows["请求路径"] == "/v1/inst/bank_party_info/query"
+    assert "待核对调用方" in result["report"]
+    assert resolver in result["report"]
+    finding = result["rule_res"]["finding"]
+    assert finding["status"] == "observed"
+    assert {"label": "缺失参数", "value": "instId"} in finding["fields"]
+    assert finding["pending"]
+    assert "instId" in finding["recovery"][0]
+    assert result["rule_res"]["call_analysis"]["trace"] == "trace1"
+
+
+@pytest.mark.parametrize("scenario", ["matching_archive", "different_trace", "no_archive", "message_only"])
+def test_bis_missing_parameter_from_partial_log(client, svc, monkeypatch, tmp_path, scenario):
+    monkeypatch.setattr(svc, "_persist", lambda *_: None)
+    header = (
+        "[2026-12-02 16:51:56.148 +0800] [DEV] [bis] [101] [http-exec-8] [] [trace1] [] "
+        "[/v1/inst/bank_party_info/query] [ERROR] com.kingstar.ceres.bis.config.GlobalExceptionHandler 19 :"
+    )
+    name = "org.springframework.web.bind.MissingServletRequestParameterException"
+    detail = f"{name}: Required request parameter 'instId' for method parameter type String is not present"
+    archived_header = header.replace("[trace1]", "[trace2]") if scenario == "different_trace" else header
+    archived = tmp_path / "bis.log"
+    archived.write_text(f"{archived_header}\n{detail}\n", encoding="utf-8")
+    archive_cfg = {} if scenario in {"no_archive", "message_only"} else {"archive_file": str(archived)}
+    monkeypatch.setattr(iquant_log_archive, "load_config", lambda _: archive_cfg)
+    suffix = "”" if scenario == "matching_archive" else ""
+    text = f"{header}\n{detail if scenario == 'message_only' else name + suffix}"
+
+    response = client.post("/v1/diagnose", json={
+        "text_source": "iquant_log", "text": text, "include_report": True})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["text"] == text
+    finding = data["rule_res"]["finding"]
+    fields = {field["label"]: field["value"] for field in finding["fields"]}
+    if scenario in {"matching_archive", "message_only"}:
+        assert finding["status"] == "observed"
+        assert fields["缺失参数"] == "instId"
+        assert "instId" in data["answer"]["root"]
+        if scenario == "matching_archive":
+            assert fields["归档来源"] == "bis.log:2"
+            assert detail in data["report"]
+        else:
+            assert "归档来源" not in fields
+    else:
+        assert finding["status"] == "partial"
+        assert "缺失参数" not in fields
+        assert "待确认" in data["answer"]["root"] or "无法确认" in data["answer"]["root"]
+        assert data["rule_res"]["evidence"][0]["r"]["status"] == (
+            "not_run" if scenario == "different_trace" else "not_configured")
 
 
 def test_iquant_llm_unavailable_preserves_partial_finding(client, svc, monkeypatch):

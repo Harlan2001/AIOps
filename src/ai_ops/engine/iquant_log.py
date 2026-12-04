@@ -10,6 +10,11 @@ HEADER = re.compile(
     re.MULTILINE,
 )
 _SHORT_HEADER = re.compile(r"^\[(?P<service>[\w-]+)\] +\[ERROR\]")
+_MISSING_SERVLET_PARAMETER = re.compile(
+    r"^[ \t]*(?:Caused by: )?org\.springframework\.web\.bind\."
+    r"MissingServletRequestParameterException\b",
+    re.MULTILINE,
+)
 _LOGGER = re.compile(r"^(?P<logger>[\w.$]+) (?P<line>\d+|\?) :")
 _EXCEPTION = re.compile(
     r"^[ \t]*(?P<cause>Caused by: )?(?P<name>[\w.$]*(?:Exception|Error))(?::|[ \t]*\r?$)",
@@ -82,6 +87,11 @@ def event_fields(header):
     ) if fields.get(name)]
 
 
+def is_bis_missing_parameter_event(text):
+    event, header, _ = split_event(text.strip())
+    return bool(header and header["service"] == "bis" and _MISSING_SERVLET_PARAMETER.search(event))
+
+
 def finding(rule, runbook, params, event_text, header, evidence):
     """把日志所见与待核对项放入独立契约，供工作台和文本报告使用。"""
     config = runbook.get("finding") or {}
@@ -93,6 +103,12 @@ def finding(rule, runbook, params, event_text, header, evidence):
         if item["id"] == "related_log":
             fields.update((label, value) for label, value in item["r"]["rows"]
                           if not label.endswith("原文"))
+        if item["id"] == "archive_log":
+            archive = item["r"]
+            if archive["status"] == "ok":
+                fields["归档来源"] = dict(archive["rows"])["归档来源"]
+            else:
+                fields["归档查证"] = archive["message"]
 
     signatures = list(_EXCEPTION.finditer(event_text))
     if signatures:

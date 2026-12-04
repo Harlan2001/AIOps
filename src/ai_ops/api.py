@@ -18,6 +18,7 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 
 from ai_ops import reporting
+from ai_ops.engine import iquant_log
 from ai_ops.engine.db import DatabaseUnavailable
 from ai_ops.engine.error_records import RecordKeyError
 from ai_ops.iquant.preopen import store as preopen_store
@@ -143,6 +144,8 @@ def _text_record(req: DiagnoseRequest) -> dict:
     rec = {"text": req.text or "", "ldate": req.ldate,
            "errcode": req.errcode, "lsection": req.lsection}
     source = req.text_source
+    if not source and iquant_log.is_bis_missing_parameter_event(rec["text"]):
+        source = "iquant_log"
     if source:
         if len(_IQUANT_ERROR_HEADER.findall(rec["text"])) > 1:
             raise HTTPException(422, "请每次粘贴一条 iQuant ERROR 首行及其堆栈")

@@ -42,6 +42,15 @@ export interface TechnicalFinding {
   recovery: string[]
 }
 
+export interface CallAnalysis {
+  trace: string
+  account: string | null
+  impact?: string
+  calls: Array<{ service: string; request: string; time: string; source: string; detail: string }>
+  findings: Array<{ status: 'observed' | 'inferred' | 'pending'; title: string; detail: string; source: string }>
+  actions: Array<{ title: string; detail: string }>
+}
+
 export interface RuleResult {
   class?: string
   verdict?: string
@@ -52,6 +61,7 @@ export interface RuleResult {
   missing_params?: MissingParam[]
   sql_errors?: SqlError[]
   finding?: TechnicalFinding
+  call_analysis?: CallAnalysis
   [key: string]: unknown
 }
 

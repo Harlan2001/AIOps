@@ -5,7 +5,7 @@ import warnings
 from collections import defaultdict
 
 from ai_ops import rules_store
-from ai_ops.engine import iquant_log
+from ai_ops.engine import bis_call_analysis, iquant_log, iquant_log_archive
 from ai_ops.engine import parser as P
 from ai_ops.engine.db import query
 from ai_ops.engine.semantic import SemanticMatcher
@@ -195,11 +195,19 @@ class Engine:
         archive_evidence = []
         if from_iquant_log:
             collected_event = record.get("log_event")
-            event_text, header, headers = iquant_log.split_event(collected_event or text)
+            diagnostic_text = collected_event or text
+            event_text, header, headers = iquant_log.split_event(diagnostic_text)
             service = header["service"] if header else None
             candidates = [t for t in self.iquant_log_types
                           if not t.get("service") or t["service"] == service]
             tcfg, _ = self.match_type(event_text, str(errcode), types=candidates)
+            if tcfg and tcfg["id"] == "iquant_log_bis_missing_request_parameter_unresolved":
+                recovered, archive_check = iquant_log_archive.lookup_missing_parameter(header)
+                archive_evidence.append(archive_check)
+                if recovered:
+                    full_type, _ = self.match_type(recovered, str(errcode), types=candidates)
+                    if full_type:
+                        event_text, tcfg = recovered, full_type
             if not tcfg and collected_event:
                 # 采集端仍提供通用异常分类，专用规则无匹配时使用原有类型。
                 tcfg, _ = self.match_type(text, str(errcode), types=candidates)
@@ -307,6 +315,13 @@ class Engine:
         if from_iquant_log:
             result = iquant_log.finding(tcfg, rb, params, event_text, header, res["evidence"])
             res["finding"] = result
+            if (tcfg["id"] == bis_call_analysis.BIS_MISSING_PARAMETER_RULE
+                    and params.get("missing_field") == "instId"):
+                fields = {item["label"]: item["value"] for item in result["fields"]}
+                origin = "本次采集的 BIS ERROR" if collected_event else "本次提交的 BIS ERROR"
+                analysis = bis_call_analysis.analyze(header, fields.get("归档来源", origin))
+                if analysis:
+                    res["call_analysis"] = analysis
             for key in ("pending", "recovery"):
                 result[key] = [self._fmt(item, params) for item in result[key]]
             if result["pending"]:

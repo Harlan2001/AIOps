@@ -20,7 +20,11 @@ const ruleRes = computed(() => props.result.rule_res)
 const isIquantLog = computed(() => ruleRes.value?.type?.id?.startsWith('iquant_log_') ?? false)
 const answer = computed(() => props.result.answer)
 const finding = computed(() => ruleRes.value?.finding)
-const actions = computed(() => (answer.value?.actions ?? []).map(detail => ({ title: "", detail })))
+const callAnalysis = computed(() => ruleRes.value?.call_analysis)
+const actions = computed(() => callAnalysis.value?.actions
+  ?? (answer.value?.actions ?? []).map(detail => ({ title: '', detail })))
+const findingLabels = { observed: '日志已证实', inferred: '源码推断', pending: '待核实' }
+const findingTones = { observed: 'success', inferred: 'processing', pending: 'warning' } as const
 const evidence = computed(() => ruleRes.value?.evidence ?? [])
 const missingParams = computed(() => ruleRes.value?.missing_params ?? [])
 const sqlErrors = computed(() => ruleRes.value?.sql_errors ?? [])
@@ -74,11 +78,17 @@ function evidenceStatus(ev: EvidenceRow) {
 }
 
 async function copyConclusion() {
+  const analysis = callAnalysis.value
   const lines = [
     `诊断结论：${answer.value?.root || '暂无明确根因'}`,
     `置信度：${formatConfidence(answer.value?.confidence)}`,
     `结论来源：${props.result.source || sourceLabel.value}`,
     ...(finding.value?.fields.map(({ label, value }) => `${label}：${value}`) ?? []),
+    ...(analysis ? [
+      '调用链与原因分析',
+      ...analysis.calls.map(call => `${call.time} ${call.service} ${call.request}（${call.source}）`),
+      ...analysis.findings.map(item => `${findingLabels[item.status]} · ${item.title}。${item.detail}`),
+    ] : []),
     ...(finding.value?.pending.length ? ['待查证', ...finding.value.pending] : []),
     '处理建议：',
     ...(actions.value.length
@@ -115,6 +125,7 @@ async function copyConclusion() {
         <div class="root-cause">
           <span class="section-eyebrow">问题判断</span>
           <h2 id="diagnosis-root">{{ answer?.root || '未形成明确根因，请结合原始报错与证据人工确认' }}</h2>
+          <p v-if="callAnalysis?.impact" class="verdict">{{ callAnalysis.impact }}</p>
           <p v-if="ruleRes?.verdict" class="verdict">{{ ruleRes.verdict }}</p>
         </div>
         <div v-if="answer?.confidence !== null && answer?.confidence !== undefined" class="confidence">
@@ -145,12 +156,40 @@ async function copyConclusion() {
           <dd>{{ field.value }}</dd>
         </div>
       </dl>
-      <div v-if="finding.pending.length">
+      <div v-if="finding.pending.length && !callAnalysis">
         <h4>待查证</h4>
         <ul class="finding-list">
           <li v-for="item in finding.pending" :key="item">{{ item }}</li>
         </ul>
       </div>
+    </section>
+
+    <section v-if="callAnalysis" class="report-section" aria-labelledby="diagnosis-call-analysis">
+      <div class="section-heading">
+        <h3 id="diagnosis-call-analysis">调用链与原因分析</h3>
+      </div>
+      <p class="call-context">
+        <span>链路标识 <code>{{ callAnalysis.trace }}</code></span>
+        <span v-if="callAnalysis.account">日志账号 {{ callAnalysis.account }}</span>
+      </p>
+      <ol>
+        <li v-for="call in callAnalysis.calls" :key="call.service" class="call-item">
+          <strong>{{ call.service }}</strong>
+          <code>{{ call.request }}</code>
+          <div>{{ call.time }} · {{ call.detail }}</div>
+          <small>{{ call.source }}</small>
+        </li>
+      </ol>
+      <ul class="call-findings">
+        <li v-for="item in callAnalysis.findings" :key="item.title" class="call-item">
+          <div class="call-heading">
+            <strong>{{ item.title }}</strong>
+            <StatusTag :label="findingLabels[item.status]" :tone="findingTones[item.status]" />
+          </div>
+          <p>{{ item.detail }}</p>
+          <small v-if="item.source">{{ item.source }}</small>
+        </li>
+      </ul>
     </section>
 
     <a-alert
@@ -413,6 +452,37 @@ h2 {
 .finding-list {
   margin: 0;
   padding-inline-start: 20px;
+}
+
+.call-context,
+.call-heading {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+}
+
+.call-item {
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+
+.call-item code {
+  margin-inline-start: 8px;
+}
+
+.call-item small {
+  opacity: .8;
+}
+
+.call-item p {
+  margin: 4px 0;
+}
+
+.call-findings {
+  border-top: 1px solid #e8eef6;
+  padding: 12px 0 0;
+  list-style: none;
 }
 
 .action-title {
