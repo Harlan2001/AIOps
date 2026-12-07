@@ -59,12 +59,20 @@ def load_registries():
     if iquant.get("types"):
         types = _merge_types(types, iquant.get("types", []))
 
+    # 包内 iQuant 运行日志技术报错类型
+    iquant_log = _pkg_yaml("iquant_log_errors.yaml") or {}
+    if iquant_log.get("types"):
+        types = _merge_types(types, iquant_log.get("types", []))
+
     ext_errors = _ext_yaml("errors.yaml")
     if ext_errors:
         types = _merge_types(types, ext_errors.get("types", []))
     ext_iquant = _ext_yaml("iquant_errors.yaml")
     if ext_iquant:
         types = _merge_types(types, ext_iquant.get("types", []))
+    ext_iquant_log = _ext_yaml("iquant_log_errors.yaml")
+    if ext_iquant_log:
+        types = _merge_types(types, ext_iquant_log.get("types", []))
     ext_noise = _ext_yaml("noise_rules.yaml")
     if ext_noise:
         for kw in ext_noise.get("noise_contains", []):

@@ -19,6 +19,8 @@ from pydantic import BaseModel
 from ai_ops import reporting
 from ai_ops.engine.db import DatabaseUnavailable
 from ai_ops.engine.error_records import RecordKeyError
+from ai_ops.iquant.preopen import store as preopen_store
+from ai_ops.iquant.probe import store as probe_store
 from ai_ops.scheduler import runner as scheduler_runner
 from ai_ops.service import MAX_BATCH, DiagnosticService
 from ai_ops.store import diag_repo
@@ -164,6 +166,52 @@ def healthz(request: Request):
         "noise_keywords": len(svc.eng.noise_kw),
         "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     }
+
+
+@app.get("/v1/iquant/status")
+def iquant_status(service: str | None = None, refresh: bool = False):
+    """iQuant 服务状态：初始化状态 / health / 可交易状态（最新快照）。
+
+    refresh=true 时立即执行一次探测并更新快照；否则读取最近一次调度结果。
+    service=<name> 仅返回单个服务；从无快照时返回 status=no_data（200，前端可引导）。
+    """
+    if refresh:
+        snapshot = probe_store.run_probe_job()
+    else:
+        snapshot = probe_store.load_snapshot()
+    if not snapshot:
+        return {"status": "no_data",
+                "message": "尚未完成首次探测，可传 refresh=true 立即探测"}
+    if service:
+        found = next((s for s in snapshot.get("services", [])
+                      if s.get("name") == service), None)
+        if found is None:
+            raise HTTPException(404, "服务不存在：%s" % service)
+        return found
+    return snapshot
+
+
+@app.get("/v1/iquant/preopen/status")
+def iquant_preopen_status(service: str | None = None, refresh: bool = False):
+    """开盘前健康检查：可交易门禁 + bis/commons/front/risk 两维状态（最新快照）。
+
+    refresh=true 立即执行一次检查并更新快照；否则读取最近一次结果。
+    service=<name> 仅返回单个服务；从无快照时返回 status=no_data（200，前端可引导）。
+    """
+    if refresh:
+        snapshot = preopen_store.run_preopen_job()
+    else:
+        snapshot = preopen_store.load_snapshot()
+    if not snapshot:
+        return {"status": "no_data",
+                "message": "尚未完成首次检查，可传 refresh=true 立即检查"}
+    if service:
+        found = next((s for s in snapshot.get("services", [])
+                      if s.get("name") == service), None)
+        if found is None:
+            raise HTTPException(404, "服务不存在：%s" % service)
+        return found
+    return snapshot
 
 
 @app.post("/v1/diagnose", response_model=DiagnosisResultModel)

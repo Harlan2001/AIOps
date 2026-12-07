@@ -43,11 +43,11 @@ def test_registry_yamls_loadable():
 # ---------- 2) types <-> runbooks 映射 ----------
 
 def test_types_runbook_mapping_complete(runbooks):
-    # 通用 errors.yaml 25 类 + iQuant 事中风控 iquant_errors.yaml 7 类
+    # 通用 errors.yaml 25 类 + iQuant 事中风控 7 类 + iQuant 日志技术报错 10 类
     types = [
-        t for _name in ("errors.yaml", "iquant_errors.yaml")
+        t for _name in ("errors.yaml", "iquant_errors.yaml", "iquant_log_errors.yaml")
         for t in yaml.safe_load((RULES / _name).read_text(encoding="utf-8"))["types"]]
-    assert len(types) == 32  # 基线 25 + iQuant 7
+    assert len(types) == 42  # 基线 25 + iQuant 7 + 日志 10（含 protobuf）
     missing = [t["id"] for t in types if t.get("runbook") not in runbooks]
     assert missing == [], f"types 引用不存在的 runbook: {missing}"
     # 无多余 runbook：每个文件都必须被某个 type 引用
@@ -64,11 +64,13 @@ def test_runbook_filename_matches_id(runbooks):
 # ---------- 3) steps 结构 ----------
 
 def test_steps_structure(runbooks):
-    # 自带证据（iQuant）runbook 无需 SQL 步骤，按其类型注册表识别
-    iquant_types = yaml.safe_load(
-        (RULES / "iquant_errors.yaml").read_text(encoding="utf-8"))["types"]
-    self_evidence_rbs = {t.get("runbook") for t in iquant_types
-                         if t.get("self_evidence")}
+    # 自带证据（iQuant）runbook 无需 SQL 步骤，按两类 iQuant 注册表识别
+    self_evidence_rbs = set()
+    for _name in ("iquant_errors.yaml", "iquant_log_errors.yaml"):
+        _types = yaml.safe_load(
+            (RULES / _name).read_text(encoding="utf-8"))["types"]
+        self_evidence_rbs.update(
+            t.get("runbook") for t in _types if t.get("self_evidence"))
     for rb_id, (fn, rb) in runbooks.items():
         if not rb.get("steps"):
             assert rb_id in self_evidence_rbs, \

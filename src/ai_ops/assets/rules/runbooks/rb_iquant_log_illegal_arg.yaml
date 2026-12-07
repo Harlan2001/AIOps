@@ -1,0 +1,10 @@
+# iQuant 技术报错 runbook：非法参数异常
+id: rb_iquant_log_illegal_arg
+title: 非法参数异常
+steps: []
+default:
+  root: "非法参数异常：{exception}（业务日期 {trade_date}，线程 {thread}），调用方传入了不满足前置条件的参数。"
+  action:
+    - "根据异常消息定位具体参数与约束，核对调用方传值"
+    - "在入口补充参数校验并给出明确错误提示"
+    - "若为上游系统传参错误，联动其修正入参"

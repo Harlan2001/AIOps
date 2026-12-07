@@ -16,6 +16,11 @@ from apscheduler.triggers.cron import CronTrigger
 
 from ..dimple import collector as dimple_collector
 from ..iquant import collector as iquant_collector
+from ..iquant import log_collector as iquant_log_collector
+from ..iquant.preopen import checks as preopen_checks
+from ..iquant.preopen import store as preopen_store
+from ..iquant.probe import status as probe_status
+from ..iquant.probe import store as probe_store
 from . import inspector
 
 _logger = logging.getLogger("ai_ops.scheduler")
@@ -67,12 +72,60 @@ def _add_iquant_job(scheduler, svc):
         replace_existing=True)
 
 
+def _add_iquant_log_job(scheduler, svc):
+    cfg = iquant_log_collector.load_log_config()
+    scheduler.add_job(
+        func=iquant_log_collector.run_log_collection,
+        kwargs={"svc": svc},
+        trigger="interval",
+        minutes=int(cfg.get("interval_minutes") or 5),
+        max_instances=1,
+        coalesce=True,
+        id="iquant_log_realtime",
+        replace_existing=True)
+
+
+def _add_iquant_probe_job(scheduler, svc):
+    # 主动探测不依赖 DiagnosticService，job 无 svc 入参；间隔独立于日志采集。
+    cfg = probe_status.load_probe_config()
+    scheduler.add_job(
+        func=probe_store.run_probe_job,
+        trigger="interval",
+        minutes=int(cfg.get("interval_minutes") or 1),
+        max_instances=1,
+        coalesce=True,
+        id="iquant_probe",
+        replace_existing=True)
+
+
+def _add_iquant_preopen_job(scheduler, svc):
+    # 开盘前检查：按 check_time 每日 cron，job 内部跳过非交易日；无 svc 入参。
+    cfg = preopen_checks.load_preopen_config()
+    check_time = (cfg.get("check_time") or "08:50").strip()
+    hour_str, minute_str = check_time.split(":")
+    scheduler.add_job(
+        func=preopen_store.run_preopen_scheduled_job,
+        trigger=CronTrigger(hour=int(hour_str), minute=int(minute_str)),
+        max_instances=1,
+        coalesce=True,
+        id="iquant_preopen",
+        replace_existing=True)
+
+
 def build_scheduler(svc=None):
     """按配置创建（未启动的）调度器；所有任务都未启用时返回 None。"""
     inspection_on = bool(inspector.load_schedule().get("enabled", False))
     dimple_on = bool(dimple_collector.load_dimple_config().get("enabled", False))
     iquant_on = bool(iquant_collector.load_iquant_config().get("enabled", False))
-    if not inspection_on and not dimple_on and not iquant_on:
+    iquant_log_on = bool(
+        iquant_log_collector.load_log_config().get("enabled", False))
+    iquant_probe_on = bool(
+        probe_status.load_probe_config().get("enabled", False))
+    iquant_preopen_on = bool(
+        preopen_checks.load_preopen_config().get("enabled", False))
+    if not inspection_on and not dimple_on and not iquant_on \
+            and not iquant_log_on and not iquant_probe_on \
+            and not iquant_preopen_on:
         return None
 
     scheduler = AsyncIOScheduler()
@@ -82,6 +135,12 @@ def build_scheduler(svc=None):
         _add_dimple_job(scheduler, svc)
     if iquant_on:
         _add_iquant_job(scheduler, svc)
+    if iquant_log_on:
+        _add_iquant_log_job(scheduler, svc)
+    if iquant_probe_on:
+        _add_iquant_probe_job(scheduler, svc)
+    if iquant_preopen_on:
+        _add_iquant_preopen_job(scheduler, svc)
     return scheduler
 
 

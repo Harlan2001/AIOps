@@ -1,0 +1,10 @@
+# iQuant 技术报错 runbook：网络连接失败
+id: rb_iquant_log_connect
+title: 网络连接失败
+steps: []
+default:
+  root: "网络连接失败：{exception}（业务日期 {trade_date}，线程 {thread}），无法与目标主机建立连接，可能是对端未启动、拒绝连接、DNS 解析失败或网络策略拦截。"
+  action:
+    - "确认目标主机/端口是否存活、服务是否监听"
+    - "核对 DNS、路由与防火墙/安全组策略"
+    - "检查连接配置（地址、端口）是否正确，必要时做网络连通性探测"

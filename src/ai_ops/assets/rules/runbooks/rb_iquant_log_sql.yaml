@@ -1,0 +1,10 @@
+# iQuant 技术报错 runbook：数据库SQL执行异常
+id: rb_iquant_log_sql
+title: 数据库SQL执行异常
+steps: []
+default:
+  root: "数据库SQL执行异常：{exception}（业务日期 {trade_date}，线程 {thread}），SQL 语法/映射错误或数据约束冲突。"
+  action:
+    - "根据异常消息定位出错 SQL 与 Mapper，核对语法与字段映射"
+    - "检查是否违反非空、唯一、外键等约束"
+    - "修正后补充对应测试，确认表结构变更与代码是否同步"

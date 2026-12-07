@@ -1,0 +1,11 @@
+# iQuant 技术报错 runbook：协议反序列化失败（证据来自日志异常堆栈，无需查业务库）
+id: rb_iquant_log_protobuf
+title: 协议反序列化失败
+steps: []
+default:
+  root: "协议反序列化失败：{exception}（业务日期 {trade_date}，线程 {thread}），收到的报文无法按 protobuf/protostuff 解析，常见于报文损坏、收发两端协议版本不一致或字段值越界。"
+  action:
+    - "根据堆栈定位反序列化入口（如 ProtoBufUtil.deserialize）与对应消息处理器，记录 flowId、subType、clazz 与报文来源"
+    - "核对报文发送方与本服务的协议/实体版本是否一致，确认是否近期发版导致字段不兼容"
+    - "抓取原始报文复现解析，判断是单条脏数据还是批量问题；单条丢弃并告警，批量则联动上游修复或回退版本"
+    - "补充反序列化异常捕获与降级，避免坏报文持续占用线程、影响后续行情处理"
