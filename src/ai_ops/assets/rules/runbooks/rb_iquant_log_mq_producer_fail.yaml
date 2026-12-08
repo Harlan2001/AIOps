@@ -1,0 +1,17 @@
+# 源码：ceres_mds dev-2.0.0 @ 855f661b60f1。
+# mds-service/src/main/java/com/kingstar/ceres/mds/message/sender/IndicatorMessageSender.java:311-344 创建 producer 和处理回调。
+# :351-370 决定重试或最终失败，:391-402 从待发送集合移除失败对象，:405-414 检查 ACK 超时。
+# :373-385 仅为满足队列与 traceId 条件的成功事件打印 ACK 日志。本次现场样本未核验该规则对应事件。
+id: rb_iquant_log_mq_producer_fail
+title: mds 指标消息发送最终失败
+steps: []
+finding:
+  pending:
+    - "确认失败消息键、目标队列、发送阶段和下游处理状态。"
+  recovery:
+    - "用下游数据或消费结果核对该消息。若队列和 traceId 满足日志条件，可辅助核对 mds.indicator.ack。"
+default:
+  root: "mds 记录指标消息最终发送失败。按异常区分 producer 未创建、发送异常、ACK 超时或重试调度失败。异步最终失败时，该发送对象已从待发送集合移除。"
+  action:
+    - "从失败事件提取 queueName、messageKey、perfTraceId、attempts 和底层异常。producer 创建失败时核对工厂配置及队列，ACK 超时时用同一消息键对照 broker 和消费端状态。"
+    - "恢复连接或配置后，确认最终失败的消息是否已被下游处理。存在缺口时，先确认下游幂等和顺序要求，再按既有补发流程处理。"

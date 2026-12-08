@@ -1,0 +1,12 @@
+id: rb_iquant_log_socket_reconnect_refused
+title: TCP 客户端重连被拒绝
+steps: []
+finding:
+  pending:
+    - "确认被连接的服务、拒绝连接的现场原因和消息积压情况。"
+  recovery:
+    - "核对同一客户端重连成功、心跳恢复，并验证消息正常收发。"
+default:
+  root: "KsSocketClient 发起 TCP 连接时收到 Connection refused。"
+  action:
+    - "从同线程连接初始化日志核对目标地址和端口，再查目标服务监听状态、部署和连接记录。"

@@ -1,0 +1,17 @@
+# 源码：ceres_datasync dev-2.0.0 @ 2cdfc8d69c62。
+# datasync-sdk/src/main/java/com/kingstar/ceres/lb/AbstractLBRule.java:14-28 校验 @FeignClient、value/name、url。
+# CustomerOpenFeignLBException 以消息构造异常；code 独立存储。本次现场样本未核验该规则对应事件。
+id: rb_iquant_log_downstream_lb
+title: Feign 负载均衡规则初始化失败
+steps: []
+finding:
+  pending:
+    - "确认涉及的 Feign 接口、当前生效的注册配置及目的服务。"
+  recovery:
+    - "用既有只读调用或联调任务验证该下游可用，并核对原异常没有再次出现。"
+default:
+  root: "Feign 负载均衡规则构造时拒绝当前客户端声明。按消息检查接口是否有 @FeignClient、value 或 name 是否已设定、url 是否非空。"
+  action:
+    - "沿构造调用栈确认具体 Feign 接口，核对实际部署配置及注解占位值是否与该下游对应。"
+    - "按异常消息修正对应声明，使用正常发布流程和可回退版本验证客户端是否初始化成功。"
+    - "用既有的只读调用或联调任务验证该下游可用，并核对原异常没有再次出现。"

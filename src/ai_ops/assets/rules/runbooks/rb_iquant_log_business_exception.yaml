@@ -1,0 +1,15 @@
+# 源码：ceres_bond dev-2.0.0 @ c1c51c9d69ae。
+# bond-service/src/main/java/com/kingstar/ceres/bond/exception/BusinessException.java:20 以 errorMsg 构造异常并另存 errorCode。
+# bond-service/src/main/java/com/kingstar/ceres/bond/config/GlobalExceptionHandler.java:22-30 记录异常并返回该实例的错误码和消息。
+# ceres_mds dev-2.0.0 @ 855f661b60f1 / BondMarketDealController.java:58 校验债券代码。
+# 本次现场样本未核验该规则对应事件。
+id: rb_iquant_log_business_exception
+title: BusinessException 异常排查
+steps: []
+default:
+  root: "BusinessException 记录的是业务操作未成功的消息。需要按实际模块的异常构造和调用链，区分输入校验与下游拒绝、超时等情况。"
+  action:
+    - "按完整异常类名、消息和业务入口查抛出点。确认为入参校验时，核对原请求对应字段并按业务规则修正。"
+    - "mds 查询债券成交报‘债券代码不能为空’时，核对原请求的债券代码字段及上游参数传递。补齐正确的债券代码后重新查询，并确认返回对应债券的结果。"
+    - "若涉及下单、撤单或下游超时，先按业务单号查受理状态和下游结果。已受理或状态未知时，先完成对账和状态确认。"
+    - "使用既有业务查询确认实际结果。仅在业务状态允许补做时，通过原业务入口处理并核对最终状态。"

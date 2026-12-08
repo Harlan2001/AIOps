@@ -94,7 +94,7 @@ def render_rule(res):
     L.append("报错文本 : %s" % res["text"])
 
     cls = res.get("class")
-    if cls in ("noise", "ora", "other") or "type" not in res:
+    if cls in ("noise", "ora") or not res.get("type"):
         L.append("-" * 92)
         L.append("判定     : %s" % res.get("verdict"))
         L.append("=" * 92)
@@ -113,6 +113,10 @@ def render_rule(res):
     L.append("【排查证据】")
     for ev in res.get("evidence", []):
         r = ev["r"]
+        if r.get("message"):
+            L.append("  - %s：%s" % (ev["title"], r["message"]))
+            if r["status"] != "ok":
+                continue
         if r["status"] == "missing_params":
             L.append("  - %s：缺少参数 %s，跳过" % (ev["title"], ",".join(r["missing"])))
             continue
@@ -123,7 +127,8 @@ def render_rule(res):
         L.append("  - %s：%d 行" % (ev["title"], n))
         if r["rows"]:
             L.append("      列: %s" % " | ".join(r["cols"]))
-            for row in r["rows"][:3]:
+            rows = r["rows"] if ev.get("kind") == "log" else r["rows"][:3]
+            for row in rows:
                 L.append("      %s" % " | ".join(str(x) for x in row))
 
     for e in res.get("sql_errors", []):
@@ -134,6 +139,14 @@ def render_rule(res):
     L.append("  " + res.get("root", ""))
     for s in res.get("secondary", []):
         L.append("  附带发现（%s）：%s" % (s.get("title"), s.get("root")))
+    finding = res.get("finding") or {}
+    if finding.get("fields"):
+        L.append("【具体定位】")
+        for item in finding["fields"]:
+            L.append("  %s：%s" % (item["label"], item["value"]))
+    if finding.get("pending"):
+        L.append("【待查证】")
+        L.extend("  - " + item for item in finding["pending"])
     L.append("【怎么解决】")
     for i, a in enumerate(res.get("action", []), 1):
         L.append("  %d. %s" % (i, a))
@@ -141,5 +154,8 @@ def render_rule(res):
         L.append("  —— 针对【%s】" % s.get("title"))
         for a in s.get("action", []):
             L.append("     · %s" % a)
+    if finding.get("recovery"):
+        L.append("【恢复验证】")
+        L.extend("  - " + item for item in finding["recovery"])
     L.append("=" * 92)
     return "\n".join(L)

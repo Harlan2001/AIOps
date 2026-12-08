@@ -1,0 +1,12 @@
+id: rb_iquant_log_outbound_user_context_missing
+title: 发起下游请求时缺少用户上下文
+steps: []
+finding:
+  pending:
+    - "核对下游请求是否实际发出、返回状态和受影响操作。"
+  recovery:
+    - "复测原业务入口，确认调用取得预期用户或系统身份，下游返回符合预期。"
+default:
+  root: "应用发起下游请求时，RestTemplate 拦截器未取得当前用户上下文。"
+  action:
+    - "沿链路核对调用是在登录请求、异步线程还是定时任务中执行，检查该入口应使用的身份及上下文传播。"

@@ -1,0 +1,31 @@
+# 55 环境 runtime.log，2026-12-02 08:00:00.840 +0800。
+# RDIParseHandler:111 记录 FileNotFoundException，栈指向 parserHandler:94，标准利率互换 ZIP 不存在。
+# 源码：ceres_bis dev-2.0.0 @ 2dfdafc92489。
+# bis-service/src/main/java/com/kingstar/ceres/bis/handler/RDIParseHandler.java:37-54、92-112、122-136。
+# RDIImportThread.java:80-113 根据导入返回值填写步骤结果；部署构件 commit 尚未独立核对。
+id: rb_iquant_log_bis_rdi_file_missing
+title: bis RDI 导入文件不存在
+extra_params:
+  rdi_file_path:
+    regex: '(?m)^[ \t]*(?:Caused by: )?java\.io\.FileNotFoundException:[ \t]+([^\r\n]+?\.zip)[ \t]+\(No such file or directory\)[ \t]*\r?$'
+    evidence_label: 缺失文件路径
+  file_error:
+    regex: '(?m)^[ \t]*(?:Caused by: )?(java\.io\.FileNotFoundException):[ \t]+[^\r\n]+?\.zip[ \t]+\(No such file or directory\)[ \t]*\r?$'
+    evidence_label: 异常类型
+  stack_location:
+    regex: '(?m)^[ \t]*at[ \t]+([\w.]*RDIParseHandler\.parserHandler\([^\r\n)]+\))'
+    evidence_label: 失败位置
+steps: []
+finding:
+  requires: [rdi_file_path]
+  pending:
+    - "核对同业务日的文件投递记录，以及对应任务和步骤的最终落库状态。"
+  recovery:
+    - "核对原步骤和父任务状态、目标数据及同一路径的文件打开结果。"
+default:
+  root: "bis 在报错时未找到 RDI 导入文件 {rdi_file_path}。该次导入在打开 ZIP 时失败。按源码，失败发生在清理旧数据和写入之前。"
+  action:
+    - "按报错时间和线程查看前后日志，确认业务日期、taskId、step 和 categoryCode。在 bis 所在环境只读检查 {rdi_file_path} 的父目录、日期、文件名和服务账号的读取权限。"
+    - "对照同一业务日的上游生成、上传或下载记录，确认文件在何处中断。路径配置有误时按变更流程修正。确认文件缺失时按现有投递流程补齐原始 ZIP，并检查压缩包可读取且内容对应同一业务日。"
+    - "待核对最终任务状态。对照同一业务日期、categoryCode 和 taskId，从授权的 T_INIT_TASK 查询 stepId=0 的任务及对应步骤。GET /v1/base_init/list 可辅助核对当前初始化日，历史日期以授权的数据库查询为准。日志中的任务状态更新请求还要核对实际落库结果。"
+    - "解析成功后源码会先清理旧数据再分批写入。先核对同日同类任务是否已成功、影响范围和已有数据的恢复方式，再用现有任务入口补跑失败步骤。"

@@ -1,0 +1,18 @@
+id: rb_iquant_log_null_pointer
+title: Java 空引用
+extra_params:
+  null_expression:
+    regex: '(?m)^[ \t]*(?:Caused by: )?(?:java\.lang\.)?NullPointerException:[^\r\n]*?because "([^"\r\n]+)" is null'
+    evidence_label: JVM 指出的空引用表达式
+steps: []
+finding:
+  requires: ["null_expression"]
+  root_observed: "JVM 指出 {null_expression} 为空，Java 代码访问该引用时失败。"
+  pending:
+    - "确认空引用来自哪个业务输入或上游结果。JVM 未输出表达式时，补对应源码行和原始入参。"
+  recovery:
+    - "用原业务场景复测，覆盖有效数据和缺值分支，核对返回结果及同类异常。"
+default:
+  root: "Java 代码访问了空引用。可用的空引用表达式和应用调用栈显示在定位结果中。"
+  action:
+    - "按部署版本打开应用栈行，核对空引用对应的请求字段、查询结果或计算输入。确认缺值来源后再修正调用或业务处理分支。"

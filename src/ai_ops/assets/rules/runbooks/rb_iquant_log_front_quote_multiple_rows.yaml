@@ -1,0 +1,18 @@
+# 55 环境 fiims-front-simu runtime.log，2026-11-11 04:34:22.663 +0800。
+# TooManyResultsException，现场样本 selectOne 返回 2 行；堆栈指向 updateOrderCounts:54 和 receiveMessage:109。
+# 源码：fiims_front dev-2.0.0 @ 46dfe7f525ba，实盘与模拟服务共用该源码包。
+# front-service/src/main/java/com/kingstar/ceres/front/service/impl/AutoSampleBondSummaryQuotesServiceImpl.java:50-85。
+# listener/mq/OriginalQuotationDataListener.java:81-109，resources/mapper/AutoSampleBondSummaryQuotesMapper.xml:5-8。
+id: rb_iquant_log_front_quote_multiple_rows
+title: fiims-front 行情汇总查询返回多行
+steps: []
+finding:
+  pending:
+    - "核对债券代码、处理日期、Mapper 入参与汇总记录。"
+  recovery:
+    - "按现有补算流程核对该债券当日只有一条符合查询条件的汇总记录，并用原始行情核对数量与笔数。"
+default:
+  root: "原始行情消息处理调用行情汇总时，按债券代码和处理日期查询本应返回单条的记录，实际返回多条。该次汇总在累加之前失败，监听器在此前已调用行情明细保存。"
+  action:
+    - "按异常前后的原始行情消息确认债券代码和服务处理日期。按 Mapper 的 bond_code、update_time 条件只读核对汇总行，记录重复行的主键和业务值。"
+    - "核对上游投递、并发处理与历史补录记录，确认多行是怎样产生的。需要修复数据时，先核准汇总基准与恢复方式，并核对行情明细已落库的范围。"

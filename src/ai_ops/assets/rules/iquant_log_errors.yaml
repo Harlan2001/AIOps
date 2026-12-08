@@ -86,3 +86,291 @@ types:
     keywords: ["协议反序列化失败", "protobuf反序列化失败"]
     err_codes: []
     runbook: rb_iquant_log_protobuf
+
+  - id: iquant_log_clear_maturity_bond_detail
+    title: fiims-clear 到期券持仓查询债券资料失败
+    severity: error
+    self_evidence: true
+    keywords: ["BondPositionMonitorTodayServiceImpl","处理到期券持仓，获取债券","相关信息失败"]
+    match_all: true
+    runbook: rb_iquant_log_clear_maturity_bond_detail
+  - id: iquant_log_front_quote_multiple_rows
+    title: fiims-front 行情汇总查询返回多行
+    severity: error
+    self_evidence: true
+    keywords: ["MSG_HANDLE_ERROR","org.apache.ibatis.exceptions.TooManyResultsException:","AutoSampleBondSummaryQuotesServiceImpl.updateOrderCounts(","OriginalQuotationDataListener.receiveMessage("]
+    match_all: true
+    runbook: rb_iquant_log_front_quote_multiple_rows
+  - id: iquant_log_swap_xxl_registry_timeout
+    title: swap 调度执行器注册连接超时
+    severity: error
+    self_evidence: true
+    keywords: ["[swap]","com.xxl.job.core.util.XxlJobRemotingUtil","AdminBizClient.registry(","ExecutorRegistryThread","java.net.SocketTimeoutException: connect timed out"]
+    match_all: true
+    runbook: rb_iquant_log_swap_xxl_registry_timeout
+  - id: iquant_log_clear_curve_missing
+    title: fiims-clear 债券日度指标计算缺少曲线
+    severity: error
+    self_evidence: true
+    keywords: ["DailyDVServiceImpl","债券指标计算调用kslib出错-e","曲线不存在，请先构建曲线"]
+    match_all: true
+    runbook: rb_iquant_log_clear_curve_missing
+
+  - id: iquant_log_bis_rdi_file_missing
+    title: bis RDI 导入文件不存在
+    service: bis
+    severity: error
+    self_evidence: true
+    keywords: ["[bis]","RDIParseHandler.parserHandler","java.io.FileNotFoundException:","No such file or directory"]
+    match_all: true
+    match_regex: '(?m)^[ \t]*(?:Caused by: )?java\.io\.FileNotFoundException:[ \t]+[^\r\n]+?\.zip[ \t]+\(No such file or directory\)[ \t]*\r?$'
+    runbook: rb_iquant_log_bis_rdi_file_missing
+
+  - id: iquant_log_bis_missing_request_parameter
+    title: bis 请求缺少必填参数
+    service: bis
+    severity: error
+    self_evidence: true
+    keywords: ["org.springframework.web.bind.MissingServletRequestParameterException:","Required request parameter"]
+    match_all: true
+    match_regex: '(?m)^[ \t]*(?:Caused by: )?org\.springframework\.web\.bind\.MissingServletRequestParameterException: Required request parameter ''[^''\r\n]+'' for method parameter type [^\r\n]+ is not present[ \t]*\r?$'
+    runbook: rb_iquant_log_bis_missing_request_parameter
+
+  - id: iquant_log_bis_missing_request_parameter_unresolved
+    title: bis 请求缺参，字段名待核实
+    service: bis
+    severity: error
+    self_evidence: false
+    keywords: ["org.springframework.web.bind.MissingServletRequestParameterException"]
+    match_regex: '(?m)^[ \t]*(?:Caused by: )?org\.springframework\.web\.bind\.MissingServletRequestParameterException(?::|[ \t]*[”’"]?[ \t]*\r?$)'
+    runbook: rb_iquant_log_bis_missing_request_parameter_unresolved
+
+  - id: iquant_log_bis_trader_relation_multiple_rows
+    title: bis 交易员关系单条查询返回多行
+    service: bis
+    severity: error
+    self_evidence: true
+    keywords: ["org.apache.ibatis.exceptions.TooManyResultsException:","CfetsTraderRelationFacadeImpl.queryTradeAndCfetsRelation("]
+    match_all: true
+    match_regex: '(?m)^[ \t]*(?:Caused by: )?org\.apache\.ibatis\.exceptions\.TooManyResultsException: Expected one result \(or null\) to be returned by selectOne\(\), but found: (?:[2-9]|[1-9]\d+)[ \t]*\r?$'
+    runbook: rb_iquant_log_bis_trader_relation_multiple_rows
+
+  - id: iquant_log_api_login_http_400
+    title: api 调用登录令牌接口收到 HTTP 400
+    severity: error
+    self_evidence: true
+    keywords: ["LoginHelperImpl.login(","HttpClientErrorException$BadRequest: 400"]
+    match_all: true
+    runbook: rb_iquant_log_api_login_http_400
+
+  - id: iquant_log_db_data_mismatch
+    title: bis 结转实体字段不一致
+    severity: error
+    self_evidence: true
+    keywords: ["CarryOverHandler","源/历史字段不一致"]
+    match_all: true
+    runbook: rb_iquant_log_db_data_mismatch
+
+  - id: iquant_log_mq_producer_fail
+    title: mds 指标消息发送最终失败
+    severity: error
+    self_evidence: true
+    keywords: ["IndicatorMessageSender","mds.indicator.send.finalError"]
+    match_all: true
+    runbook: rb_iquant_log_mq_producer_fail
+
+  - id: iquant_log_encrypt_config
+    title: SM4 配置解密失败排查
+    severity: error
+    self_evidence: true
+    keywords: ["EncryptConfig","Sm4Util.decryptEcb"]
+    match_all: true
+    runbook: rb_iquant_log_encrypt_config
+
+  - id: iquant_log_downstream_lb
+    title: Feign 负载均衡规则初始化失败
+    severity: error
+    self_evidence: true
+    keywords: ["com.kingstar.ceres.lb.CustomerOpenFeignLBException:","AbstractLBRule"]
+    match_all: true
+    err_codes: ["1001","1002","1003"]
+    runbook: rb_iquant_log_downstream_lb
+
+  - id: iquant_log_kexception
+    title: ks-flow 工作流异常排查
+    severity: error
+    self_evidence: false
+    keywords: ["ks.fintech.framework.core.exception.KException:","ks.fintech.framework.core.exception.KRuntimeException:"]
+    runbook: rb_iquant_log_kexception
+
+  - id: iquant_log_service_exception
+    title: 量化平台 ServiceException 排查
+    severity: error
+    self_evidence: false
+    keywords: ["com.kingstar.quant.common.error.ServiceException:"]
+    runbook: rb_iquant_log_service_exception
+
+  - id: iquant_log_business_exception
+    title: BusinessException 异常排查
+    severity: error
+    self_evidence: false
+    keywords: ["BusinessException:"]
+    runbook: rb_iquant_log_business_exception
+
+  - id: iquant_log_app_exception
+    title: AppException 异常排查
+    severity: error
+    self_evidence: false
+    keywords: ["AppException:"]
+    runbook: rb_iquant_log_app_exception
+
+
+  - id: iquant_log_auth_role_cache_miss
+    title: 角色缓存未命中
+    severity: error
+    self_evidence: true
+    service: ksauth
+    keywords: ["DataPermissionAccessService","cannot find role in cache"]
+    match_all: true
+    runbook: rb_iquant_log_auth_role_cache_miss
+
+  - id: iquant_log_outbound_user_context_missing
+    title: 发起下游请求时缺少用户上下文
+    severity: error
+    self_evidence: true
+    keywords: ["RestTemplateRequestInterceptor","No current user in the context!"]
+    match_all: true
+    runbook: rb_iquant_log_outbound_user_context_missing
+
+  - id: iquant_log_socket_heartbeat_inactive
+    title: TCP 心跳会话失效
+    severity: error
+    self_evidence: true
+    keywords: ["KsSocketClient"]
+    match_regex: '(?m)KsSocketClient \d+ :(?:发送心跳 session not Alive|发送心跳失败准备重连)[ \t]*\r?$'
+    runbook: rb_iquant_log_socket_heartbeat_inactive
+
+  - id: iquant_log_socket_reconnect_refused
+    title: TCP 客户端重连被拒绝
+    severity: error
+    self_evidence: true
+    keywords: ["KsSocketClient","start tcp error:","java.net.ConnectException: Connection refused"]
+    match_all: true
+    runbook: rb_iquant_log_socket_reconnect_refused
+
+  - id: iquant_log_pg_connection_io
+    title: 数据库连接读取响应失败
+    severity: error
+    self_evidence: true
+    keywords: ["org.postgresql.core.v3.QueryExecutorImpl","IO Exception.recieved"]
+    match_all: true
+    runbook: rb_iquant_log_pg_connection_io
+
+  - id: iquant_log_rdi_ftp_remote_missing
+    title: RDI 远端 FTP 文件不存在
+    severity: error
+    self_evidence: true
+    service: rdi
+    keywords: ["FtpUtil","No such file or directory."]
+    match_all: true
+    match_regex: '(?m)FtpUtil \? :(?:-------FTP exception--------)?/[^\r\n]+?\.zip: No such file or directory\.'
+    runbook: rb_iquant_log_rdi_ftp_remote_missing
+
+  - id: iquant_log_rdi_download_failure_summary
+    title: RDI 下载记录包含失败项
+    severity: error
+    self_evidence: true
+    service: rdi
+    keywords: ["FileDownLoad"]
+    match_regex: '(?m)FileDownLoad \? :fail (?:file|list) info:'
+    runbook: rb_iquant_log_rdi_download_failure_summary
+
+  - id: iquant_log_ftp_login_failure
+    title: FTP 客户端登录失败
+    severity: error
+    self_evidence: true
+    keywords: ["rdi.monitor.ftp.FtpClient","FTP Client failed login."]
+    match_all: true
+    runbook: rb_iquant_log_ftp_login_failure
+
+  - id: iquant_log_websocket_user_header_missing
+    title: WebSocket 用户信息解析失败
+    severity: error
+    self_evidence: true
+    service: ficc-websocket
+    keywords: ["ClientChannelInterceptor","未从header中解析到用户信息"]
+    match_all: true
+    runbook: rb_iquant_log_websocket_user_header_missing
+
+  - id: iquant_log_mybatis_select_one_multiple_rows
+    title: MyBatis 单条查询返回多行
+    severity: error
+    self_evidence: true
+    keywords: ["org.apache.ibatis.exceptions.TooManyResultsException:","to be returned by selectOne()"]
+    match_all: true
+    match_regex: '(?m)TooManyResultsException: Expected one result \(or null\) to be returned by selectOne\(\), but found: (?:[2-9]|[1-9]\d+)[ \t]*\r?$'
+    runbook: rb_iquant_log_mybatis_select_one_multiple_rows
+
+  - id: iquant_log_mq_consumer_handle_failed
+    title: 消息消费者处理失败
+    severity: error
+    self_evidence: true
+    keywords: ["ConsumerThreads","code:MSG_HANDLE_ERROR"]
+    match_all: true
+    runbook: rb_iquant_log_mq_consumer_handle_failed
+
+  - id: iquant_log_bis_rdi_table_import_failed
+    title: BIS RDI 目标表导入失败
+    severity: error
+    self_evidence: true
+    service: bis
+    keywords: ["BaseInitUtils","RDI Data Import Failed."]
+    match_all: true
+    match_regex: 'The Table [A-Z][A-Z0-9_]* RDI Data Import Failed\.'
+    runbook: rb_iquant_log_bis_rdi_table_import_failed
+
+  - id: iquant_log_tomcat_socket_accept_failed
+    title: Tomcat 接受连接失败
+    severity: error
+    self_evidence: true
+    keywords: ["org.apache.tomcat.util.net.Acceptor","Socket accept failed"]
+    match_all: true
+    runbook: rb_iquant_log_tomcat_socket_accept_failed
+
+  - id: iquant_log_null_pointer
+    title: Java 空引用
+    severity: error
+    self_evidence: true
+    keywords: ["NullPointerException"]
+    match_regex: '(?m)^[ \t]*(?:Caused by: )?(?:java\.lang\.)?NullPointerException(?::|[ \t]*\r?$)'
+    runbook: rb_iquant_log_null_pointer
+
+  - id: iquant_log_query_expected_record_missing
+    title: 查询未返回预期记录
+    severity: error
+    self_evidence: true
+    keywords: ["org.springframework.dao.EmptyResultDataAccessException:"]
+    match_regex: '(?m)^[ \t]*(?:Caused by: )?org\.springframework\.dao\.EmptyResultDataAccessException:[^\r\n]*expected [1-9]\d*, actual 0'
+    runbook: rb_iquant_log_query_expected_record_missing
+
+  - id: iquant_log_db_not_null_constraint
+    title: 数据库非空约束拒绝写入
+    severity: error
+    self_evidence: true
+    keywords: ["null value in column","violates not-null constraint"]
+    match_all: true
+    match_regex: '(?m)null value in column "[^"\r\n]+"(?: of relation "[^"\r\n]+")? violates not-null constraint'
+    runbook: rb_iquant_log_db_not_null_constraint
+  - id: iquant_log_pool_validation_failed
+    title: 数据库连接池校验失败
+    severity: warn
+    self_evidence: true
+    keywords: ["Failed to validate connection org.postgresql.jdbc.PgConnection@"]
+    runbook: rb_iquant_log_pool_validation_failed
+
+  - id: iquant_log_unclassified
+    title: 未识别 iQuant 技术异常
+    severity: error
+    self_evidence: false
+    keywords: []
+    runbook: rb_iquant_log_unclassified

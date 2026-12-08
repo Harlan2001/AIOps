@@ -1,0 +1,19 @@
+# 55 环境 runtime.log，2026-12-02 00:30:00.961 +0800。
+# DailyDVServiceImpl 178：债券指标计算调用kslib出错-e；AppException: 曲线不存在，请先构建曲线。
+# 源码：fiims_clear dev-2.0.0 @ 62702f903470。
+# clear-service/src/main/java/com/kingstar/ceres/clear/service/impl/DailyDVServiceImpl.java:103-106、143-182。
+# kslib 内部曲线选择逻辑未随源码交付；部署构件 commit 尚未独立核对。
+id: rb_iquant_log_clear_curve_missing
+title: fiims-clear 债券日度指标计算缺少曲线
+steps: []
+finding:
+  pending:
+    - "用计算日期和债券代码核对实际选择的曲线标识、曲线日期以及构建结果。"
+  recovery:
+    - "复测受影响的债券，确认该日期的指标成功生成，并检查同日已有指标的覆盖情况。"
+default:
+  root: "债券日度指标处理调用 kslib 时，收到了“曲线不存在，请先构建曲线”的错误。代码捕获该条失败后继续处理后续债券，需要按计算日期和债券核对曲线以及指标覆盖情况。"
+  action:
+    - "按同线程向前查找 dailyDv01 生成日期和报错前最近的开始计算日志，确认计算日期、债券及受影响范围。"
+    - "按该债券的实际计算配置核对目标曲线标识、日期和曲线构建任务结果。补齐已确认缺失的曲线后，先检查能否通过既有单券流程验证。"
+    - "如需整批补跑，先记录该日期现有指标结果和恢复方式。源码会先删除该计算日期的指标记录，再逐券写入。"

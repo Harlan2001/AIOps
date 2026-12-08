@@ -1,0 +1,26 @@
+# 现场样本为 GET /v1/inst/bank_party_info/query。ceres_bis @ 2dfdafc92489，
+# IUserInfoRestful.java:50-51 和 UserInfoController.java:265-267 声明 instId 必填。
+id: rb_iquant_log_bis_missing_request_parameter
+title: bis 请求缺少必填参数
+extra_params:
+  missing_field:
+    regex: "(?m)^[ \\t]*(?:Caused by: )?org\\.springframework\\.web\\.bind\\.MissingServletRequestParameterException: Required request parameter '([^'\\r\\n]+)' for method parameter type [^\\r\\n]+ is not present[ \\t]*\\r?$"
+    evidence_label: 缺失参数
+  exception_type:
+    regex: '(?m)^[ \t]*(?:Caused by: )?(org\.springframework\.web\.bind\.MissingServletRequestParameterException):'
+    evidence_label: 异常类型
+  stack_location:
+    regex: '(?m)^[ \t]*at[ \t]+(org\.springframework\.web\.method\.annotation\.RequestParamMethodArgumentResolver\.handleMissingValue(?:Internal)?\([^\r\n)]+\))'
+    evidence_label: 失败位置
+steps: []
+finding:
+  requires: [missing_field]
+  pending:
+    - "核对 {missing_field} 对应的来源记录和调用方出站请求。相同链路只表明请求相关，直接调用关系以出站记录为准。"
+  recovery:
+    - "在获准环境从原业务入口重发带有效 {missing_field} 的请求，核对业务响应及新链路上的参数解析结果。"
+default:
+  root: "bis 请求缺少必填参数 {missing_field}，在 Spring MVC 参数解析阶段失败。"
+  action:
+    - "待核对调用方与原始请求。用日志中的请求路径和链路标识查网关请求及调用方出站记录，确认参数是在发送前缺失，还是在转发过程中丢失。首行缺失时补齐 ERROR 首行。"
+    - "对照请求路径对应的接口定义，确认 {missing_field} 的参数位置与取值来源，修正构造请求或转发参数的代码。"

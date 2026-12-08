@@ -9,6 +9,7 @@
   - 启动：uv sync --extra api && uvicorn ai_ops.api:app --host 0.0.0.0 --port 8000
 """
 import json
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Literal
@@ -17,10 +18,12 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 
 from ai_ops import reporting
+from ai_ops.engine import iquant_core, iquant_log
 from ai_ops.engine.db import DatabaseUnavailable
 from ai_ops.engine.error_records import RecordKeyError
 from ai_ops.iquant.preopen import store as preopen_store
 from ai_ops.iquant.probe import store as probe_store
+from ai_ops.ops import bis_call_investigation
 from ai_ops.scheduler import runner as scheduler_runner
 from ai_ops.service import MAX_BATCH, DiagnosticService
 from ai_ops.store import diag_repo
@@ -41,6 +44,7 @@ class DiagnoseRequest(BaseModel):
     escalate：D1 方案 C 升级开关，默认 false（零 token、不检索 KB、不调 LLM）。
     """
     text: str | None = None
+    text_source: Literal["iquant_log"] | None = None
     ldate: str = ""
     errcode: int = 0
     lsection: str = ""
@@ -54,6 +58,10 @@ class BatchDiagnoseRequest(BaseModel):
     items: list[DiagnoseRequest] | None = None
     source: str | None = None
     date: str = ""
+
+
+class LogInvestigationRequest(BaseModel):
+    text: str
 
 
 # ---------- 响应契约（对齐 contract.DiagnosisResult） ----------
@@ -130,6 +138,24 @@ def _require_source(svc, source):
         raise HTTPException(404, "未知错误来源：%s（可选：%s）"
                             % (source, "、".join(sources)))
     return sources[source]
+
+
+_IQUANT_ERROR_HEADER = re.compile(
+    r"(?m)^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[^\]\r\n]*\][^\r\n]*\[ERROR\]"
+)
+
+
+def _text_record(req: DiagnoseRequest) -> dict:
+    rec = {"text": req.text or "", "ldate": req.ldate,
+           "errcode": req.errcode, "lsection": req.lsection}
+    source = req.text_source
+    if not source and iquant_log.is_bis_missing_parameter_event(rec["text"]):
+        source = "iquant_log"
+    if source:
+        if len(_IQUANT_ERROR_HEADER.findall(rec["text"])) > 1:
+            raise HTTPException(422, "请每次粘贴一条 iQuant ERROR 首行及其堆栈")
+        rec.update(source=source, input_mode="text")
+    return rec
 
 
 def _rec_summary(rec: dict) -> dict:
@@ -226,6 +252,8 @@ def diagnose(req: DiagnoseRequest, request: Request):
                  "拒绝升级；如需升级请由部署方开启允许位")
 
     if req.record and req.record.source:
+        if req.text_source:
+            raise HTTPException(422, "请在粘贴技术日志和从来源取数中选择一种方式")
         # record 模式：从 GaussDB 错误表取数
         src = _require_source(svc, req.record.source)
         key = dict(req.record.key or {})
@@ -240,8 +268,7 @@ def diagnose(req: DiagnoseRequest, request: Request):
         if rec is None:
             raise HTTPException(404, "记录不存在：%s %s" % (req.record.source, key))
     else:
-        rec = {"text": req.text or "", "ldate": req.ldate,
-               "errcode": req.errcode, "lsection": req.lsection}
+        rec = _text_record(req)
 
     if not (rec.get("text") or "").strip():
         raise HTTPException(422, "text 为空：请提供报错文本或有效的取数主键")
@@ -255,6 +282,26 @@ def diagnose(req: DiagnoseRequest, request: Request):
         # 纯规则/升级路径的 rule_res 都可渲染为文本报告
         out["report"] = reporting.render_rule(out["rule_res"])
     return out
+
+
+@app.post("/v1/diagnose/bis-missing-parameter/investigate")
+def investigate_bis_missing_parameter(req: LogInvestigationRequest, request: Request):
+    record = _text_record(DiagnoseRequest(text=req.text, text_source="iquant_log"))
+    rule_result = get_service(request).eng.diagnose(record)
+    if not (analysis := rule_result.get("call_analysis")):
+        raise HTTPException(422, "请提供包含请求路径和链路标识的 BIS 机构查询缺参日志。")
+    return bis_call_investigation.run(analysis)
+
+
+@app.post("/v1/diagnose/iquant/investigate")
+def investigate_iquant(req: LogInvestigationRequest, request: Request):
+    record = _text_record(DiagnoseRequest(text=req.text, text_source="iquant_log"))
+    # 此处先识别规则，业务库查询由专项取证执行。
+    result = get_service(request).eng.diagnose(record, check_bis_snapshot=False)
+    if result.get("core_investigation"):
+        if investigation := iquant_core.run(record["text"], result):
+            return investigation
+    raise HTTPException(422, "请提供受支持的 iQuant 核心服务报错，保留完整日志首行。")
 
 
 @app.post("/v1/batch-diagnose", response_model=BatchResponseModel)
@@ -271,8 +318,7 @@ def batch_diagnose(req: BatchDiagnoseRequest, request: Request):
                 raise HTTPException(
                     409, "当前部署未启用 LLM 升级能力，条目 %s 的 escalate=true 被拒绝"
                          % (it.text or "")[:40])
-            recs.append({"text": it.text or "", "ldate": it.ldate,
-                         "errcode": it.errcode, "lsection": it.lsection})
+            recs.append(_text_record(it))
             flags.append(it.escalate)
         keep = [i for i, r in enumerate(recs) if r["text"].strip()]
         recs = [recs[i] for i in keep]
