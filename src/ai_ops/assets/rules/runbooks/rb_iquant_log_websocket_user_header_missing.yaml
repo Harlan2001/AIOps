@@ -1,0 +1,12 @@
+id: rb_iquant_log_websocket_user_header_missing
+title: WebSocket 用户信息解析失败
+steps: []
+finding:
+  pending:
+    - "确认哪个必需的身份字段缺失或格式不符，以及握手最终状态。"
+  recovery:
+    - "从原客户端重连，验证握手、订阅和消息接收。"
+default:
+  root: "WebSocket 拦截器未能从该请求的 Header 解析出用户信息。"
+  action:
+    - "核对该连接的客户端、握手请求、网关转发规则及约定的身份字段。"

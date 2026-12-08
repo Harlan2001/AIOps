@@ -35,7 +35,7 @@ from .formats import (
     make_fingerprint,
     render_text,
 )
-from .formats.common import UNCLASSIFIED_CN
+from .formats.common import UNCLASSIFIED_CN as UNCLASSIFIED_CN
 from .ssh_client import SshLogClient, SshLogError
 
 logger = logging.getLogger(__name__)
@@ -137,6 +137,7 @@ def build_record(parsed, service_name):
     type_id, _cn = classify(parsed)
     return {
         "text": render_text(parsed, service_name),
+        "log_event": "\n".join(part for key in ("header", "body") if (part := parsed.get(key))),
         "ldate": _business_date(parsed),
         "errcode": 0,
         "lsection": "",

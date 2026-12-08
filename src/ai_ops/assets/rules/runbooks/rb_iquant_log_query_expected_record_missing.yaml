@@ -1,0 +1,12 @@
+id: rb_iquant_log_query_expected_record_missing
+title: 查询未返回预期记录
+steps: []
+finding:
+  pending:
+    - "确认对应记录确实缺失，或被查询条件过滤。"
+  recovery:
+    - "从原操作复测正确记录，同时确认无记录时应用按预期返回。"
+default:
+  root: "查询返回 0 条，未满足调用方预期的记录数。"
+  action:
+    - "从应用栈定位查询入口，核对当时的业务键、日期、状态和范围条件，再用授权的只读数据源验证。"

@@ -1,0 +1,14 @@
+# 源码：ks-flow develop @ 76ac967684bd。
+# ks.fintech.framework/src/main/java/ks/fintech/framework/core/exception/ 中定义 KException 与 KRuntimeException。
+# ks.fintech.flow.api/src/main/java/ks/fintech/flow/api/var/ErrorsFlow.java:15-39、189 定义消息键。
+# UpdateFlowExtFieldsAction.java:26 校验流程实例；CustomFlowServiceImpl.java:69-70 包装异常。
+# 本次现场样本未核验该规则对应事件。
+id: rb_iquant_log_kexception
+title: ks-flow 工作流异常排查
+steps: []
+default:
+  root: "ks-flow 抛出了工作流异常或其运行时包装。以完整堆栈中的内层异常、错误键和实际操作确定失败条件。"
+  action:
+    - "按流程实例号和操作类型查当时的任务状态。实例未找到时核对标识和环境，处理人变更时刷新任务并核对当前处理人。"
+    - "若最内层错误键是 authTokenExpire，按既有认证流程刷新会话。其他错误键对照 ErrorsFlow 和实际抛出点确认处理方式。"
+    - "处理后核对流程实例及节点是否已推进。确认本次操作尚未生效、仍可执行时，再通过原入口操作。"

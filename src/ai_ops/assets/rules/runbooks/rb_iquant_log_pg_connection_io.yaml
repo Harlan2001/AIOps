@@ -1,0 +1,16 @@
+id: rb_iquant_log_pg_connection_io
+title: 数据库连接读取响应失败
+extra_params:
+  connection:
+    regex: 'connection info:([^\r\n]+?)buffer[ \t]*:'
+    evidence_label: 客户端与数据库连接地址
+steps: []
+finding:
+  pending:
+    - "确认连接中断发生在数据库、网络还是连接池侧，以及受影响事务的最终结果。"
+  recovery:
+    - "确认连接池取得健康连接，并通过原业务入口验证查询或提交结果。"
+default:
+  root: "PostgreSQL 协议驱动读取数据库响应时发生 I/O 异常。"
+  action:
+    - "按客户端、数据库地址和报错时间核对连接池校验、数据库会话及网络记录。若涉及业务提交，先核对其结果再决定是否补做。"

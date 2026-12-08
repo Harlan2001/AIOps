@@ -1,0 +1,11 @@
+id: rb_iquant_log_pool_validation_failed
+steps: []
+default:
+  root: 日志记录 Hikari 校验已有数据库连接失败
+  action:
+    - 核对同一进程和连接池是否有申请连接超时，再检查当前数据源和连接生命周期
+finding:
+  pending:
+    - 需要核对同连接池的申请失败、数据库会话及应用响应
+  recovery:
+    - 用原业务入口验证连接获取和业务响应，并检查该连接池是否仍出现校验失败

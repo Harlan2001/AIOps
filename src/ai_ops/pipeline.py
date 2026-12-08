@@ -150,7 +150,9 @@ def diagnose(rec, force_llm=False, force_fast=False, llm=None, *,
         if (rule_hit or degraded) and not force_llm:
             result["answer"] = _rule_answer(rule_res, confidence)
             if rule_hit:
-                result["source"] = "规则快速路径（规则查库取证，零 token）"
+                evidence_kind = ("事件自带证据" if (type_id or "").startswith("iquant_log_")
+                                 else "规则查库取证")
+                result["source"] = f"规则快速路径（{evidence_kind}，零 token）"
                 result["telemetry"] = _mk_telemetry("rule_fast", rule_hit=True,
                                                     cls=cls, type_id=type_id)
             else:
@@ -197,7 +199,9 @@ def diagnose(rec, force_llm=False, force_fast=False, llm=None, *,
         # LLM 不可用 → 回退：有规则结论（含降级）按规则返回，否则通用兜底
         if rule_hit or degraded:
             result["answer"] = _rule_answer(rule_res, confidence)
-            result["source"] = "规则兜底（LLM 未配置/不可用，已按规则查库）"
+            evidence_kind = ("保留日志规则结果" if (type_id or "").startswith("iquant_log_")
+                             else "已按规则查库")
+            result["source"] = f"规则兜底（LLM 未配置/不可用，{evidence_kind}）"
             result["telemetry"] = _mk_telemetry(
                 "fallback", llm_called=True, fallback_reason="llm_unavailable",
                 rule_hit=rule_hit, cls=cls, type_id=type_id)

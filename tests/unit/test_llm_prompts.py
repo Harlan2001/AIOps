@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 """LLM 提示词按来源分流的单测（不连真实模型）。"""
-from ai_ops.llm import prompts
 from ai_ops.llm.prompts import (
     SYSTEM,
     SYSTEM_IQUANT,

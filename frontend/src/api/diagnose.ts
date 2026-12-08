@@ -1,9 +1,10 @@
 import { http } from './client'
 import type { AxiosRequestConfig } from 'axios'
-import type { BatchResponse, DiagnosisResult } from '@/types/contract'
+import type { BatchResponse, CoreInvestigationRun, DiagnosisResult, InvestigationRun } from '@/types/contract'
 
 export interface DiagnosePayload {
   text?: string
+  text_source?: 'iquant_log'
   ldate?: string
   errcode?: number
   lsection?: string
@@ -15,6 +16,18 @@ export interface DiagnosePayload {
 export function diagnose(payload: DiagnosePayload, config?: AxiosRequestConfig) {
   return http
     .post<DiagnosisResult>('/v1/diagnose', payload, config)
+    .then((res) => res.data)
+}
+
+export function investigateBisMissingParameter(text: string) {
+  return http
+    .post<InvestigationRun>('/v1/diagnose/bis-missing-parameter/investigate', { text })
+    .then((res) => res.data)
+}
+
+export function investigateIquant(text: string) {
+  return http
+    .post<CoreInvestigationRun>('/v1/diagnose/iquant/investigate', { text })
     .then((res) => res.data)
 }
 

@@ -1,0 +1,17 @@
+id: rb_iquant_log_rdi_ftp_remote_missing
+title: RDI 远端 FTP 文件不存在
+extra_params:
+  remote_file:
+    regex: '(?m)FtpUtil \? :(?:-------FTP exception--------)?(/[^\r\n]+?\.zip): No such file or directory\.'
+    evidence_label: 远端文件
+steps: []
+finding:
+  requires: ["remote_file"]
+  pending:
+    - "核对远端生成和投递记录，并确认同业务日对应的本地下载及导入结果。"
+  recovery:
+    - "用同一业务日复测下载，确认本地 ZIP 完整可读，并核对 BIS 对应导入任务。"
+default:
+  root: "RDI 下载 {remote_file} 时，FTP 端返回文件不存在。"
+  action:
+    - "用业务日期和远端路径核对文件生成、投递及目录清单。修正路径或按既有流程补齐原文件。"

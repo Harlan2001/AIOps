@@ -24,6 +24,9 @@ _ENV_PREFIX = {
     "iquant_log": "AIOPS_IQUANT_LOG_",
     "iquant_probe": "AIOPS_IQUANT_PROBE_",
     "iquant_preopen": "AIOPS_IQUANT_PREOPEN_",
+    "iquant_bis_db": "AIOPS_IQUANT_BIS_DB_",
+    "iquant_risk_db": "AIOPS_IQUANT_RISK_DB_",
+    "iquant_core_db": "AIOPS_IQUANT_CORE_DB_",
 }
 
 # 允许被环境变量覆盖的字段（值为环境变量后缀，统一大写下划线）
@@ -58,7 +61,11 @@ _OVERRIDES = {
                    "key_filename": "KEY_FILENAME", "timeout": "TIMEOUT",
                    "interval_minutes": "INTERVAL_MINUTES",
                    "service_name": "SERVICE_NAME",
-                   "max_bytes_per_run": "MAX_BYTES_PER_RUN"},
+                   "max_bytes_per_run": "MAX_BYTES_PER_RUN",
+                   "archive_file": "ARCHIVE_FILE", "risk_archive_file": "RISK_ARCHIVE_FILE",
+                   "gateway_archive_file": "GATEWAY_ARCHIVE_FILE", "bis_live_file": "BIS_LIVE_FILE",
+                   "risk_live_file": "RISK_LIVE_FILE", "gateway_live_file": "GATEWAY_LIVE_FILE",
+                   "parameter_evidence_file": "PARAMETER_EVIDENCE_FILE"},
     # 主动探测：targets/ready_markers 等列表与结构走 YAML，口令走环境变量。
     "iquant_probe": {"enabled": "ENABLED", "interval_minutes": "INTERVAL_MINUTES",
                      "timeout": "TIMEOUT", "init_window_seconds": "INIT_WINDOW_SECONDS",
@@ -68,6 +75,11 @@ _OVERRIDES = {
                        "http_timeout_seconds": "HTTP_TIMEOUT_SECONDS",
                        "init_window_seconds": "INIT_WINDOW_SECONDS",
                        "timeout": "TIMEOUT"},
+    "iquant_bis_db": {"enabled": "ENABLED", "user": "USER", "password": "PASSWORD",
+                      "host": "HOST", "port": "PORT", "database": "DATABASE"},
+    "iquant_risk_db": {"enabled": "ENABLED", "user": "USER", "password": "PASSWORD",
+                       "host": "HOST", "port": "PORT", "database": "DATABASE"},
+    "iquant_core_db": {},
 }
 
 _BOOL = {"enabled", "execute_kb_sql", "allow_escalation", "handle_closed"}

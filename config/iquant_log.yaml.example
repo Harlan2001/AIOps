@@ -74,3 +74,22 @@ targets:
     service_name: "fiims-pricer"    # 与 name 不同时才需要写
     files:
       - "/home/admin/app/fiims_pricer/logs/application.log"
+
+# 手工诊断的只读历史日志补证。填写部署方授权的单个 BIS 日志文件的绝对路径。
+# 也可用 AIOPS_IQUANT_LOG_ARCHIVE_FILE 设置。为空时只使用提交的日志。
+archive_file: ""
+# 可选的已授权应用日志，用于关联风控结果查询和网关访问记录。
+risk_archive_file: ""
+gateway_archive_file: ""
+# 可挂载正在写入的受权只读日志，取证时读取文件末尾。
+bis_live_file: ""
+risk_live_file: ""
+gateway_live_file: ""
+# 可选的逐阶段取证 JSONL 文件，字段与示例见汇报材料。
+parameter_evidence_file: ""
+
+# 核心服务取证读取的授权日志。键为日志头服务名，同名实例可配置多个绝对路径。
+# 可配置滚动日志，取证最多读取每个文件末尾 8 MiB。未经配置的服务只使用提交内容。
+core_log_files: {}
+# 例如 clear、front、trade、risk、commons、bond、mds、ctmmstrategy、swap、
+# pricinganalisys、pricer、bis、rdi、ks-gateway。

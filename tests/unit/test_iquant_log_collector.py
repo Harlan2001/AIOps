@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 """iQuant 技术报错日志采集器单元测试（离线打桩，不连真实 SSH 与 GaussDB）。"""
-import pytest
 
 from ai_ops.iquant import log_collector as LC
 

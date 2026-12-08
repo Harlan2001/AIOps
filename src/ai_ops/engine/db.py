@@ -72,6 +72,29 @@ def _bind(sql, params):
     return pg_sql, values
 
 
+def readonly_sql_preview(sql, params=None):
+    """为固定查询生成可复制文本。缺失参数保留原占位符。"""
+    values = params or {}
+    missing = []
+
+    def display(match):
+        name = match[1]
+        value = values.get(name)
+        if type(value) is int:
+            return str(value)
+        if isinstance(value, str) and "\0" not in value:
+            value = value.replace("'", "''")
+            if "\\" in value or any(char in value for char in ("\r", "\n", "\t")):
+                value = value.replace("\\", "\\\\").replace("\r", r"\r").replace("\n", r"\n").replace("\t", r"\t")
+                return f"E'{value}'"
+            return f"'{value}'"
+        if name not in missing:
+            missing.append(name)
+        return match[0]
+
+    return {"sql": _NAME_RE.sub(display, sql.strip()).rstrip(";") + ";", "missing": missing}
+
+
 def query(sql, params=None, limit=None):
     """执行只读 SELECT，返回 (列名list, 行list)。"""
     if _WRITE_RE.match(sql.strip()):
@@ -87,3 +110,18 @@ def query(sql, params=None, limit=None):
     if limit:
         rows = rows[:limit]
     return cols, rows
+
+
+def query_readonly_snapshot(sql, params, cfg):
+    """执行部署授权的业务库 SELECT，连接配置与默认业务库独立。"""
+    if not re.match(r"^SELECT\b", sql.strip(), re.IGNORECASE):
+        raise PermissionError("只读快照仅允许 SELECT")
+    pg_sql, values = _bind(sql, params)
+    conn = py_opengauss.open(_dsn(cfg), connect_timeout=3)
+    try:
+        with conn.xact(mode="READ ONLY"):
+            conn.prepare("SET LOCAL statement_timeout = '3000ms'")()
+            stmt = conn.prepare(pg_sql)
+            return list(stmt.column_names or []), list(stmt(*values))
+    finally:
+        conn.close()

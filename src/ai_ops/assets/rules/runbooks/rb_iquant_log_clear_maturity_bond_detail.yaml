@@ -1,0 +1,17 @@
+# 55 环境 fiims-clear runtime.log，BondPositionMonitorTodayServiceImpl 126。
+# 源码：fiims_clear dev-2.0.0 @ 62702f903470。
+# clear-service/src/main/java/com/kingstar/ceres/clear/service/impl/BondPositionMonitorTodayServiceImpl.java:116-130。
+id: rb_iquant_log_clear_maturity_bond_detail
+title: fiims-clear 到期券持仓查询债券资料失败
+steps: []
+finding:
+  pending:
+    - "确认受影响的债券、持仓和资料服务响应。"
+  recovery:
+    - "从原到期处理入口核对该债券资料可查询、之前跳过的持仓已按预期处理。"
+default:
+  root: "到期券持仓处理调用 queryBondDetail 后，收到的响应码不是 100001。当前循环跳过该持仓，继续处理后续记录；具体失败原因需核对下游响应。"
+  action:
+    - "按日志中的债券代码和任务时间确认受影响的持仓，沿同次调用核对债券资料服务的响应码与错误详情。"
+    - "根据下游响应确认是债券资料不全、请求参数不符还是服务处理失败，修复后先验证该债券的资料查询成功。"
+    - "复核同一批次哪些持仓已处理、哪些被跳过。需要补处理时，按现有流程核定范围，再核对到期或还本后的持仓结果。"

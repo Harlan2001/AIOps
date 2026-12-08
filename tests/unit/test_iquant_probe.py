@@ -4,7 +4,6 @@ from datetime import datetime
 
 from ai_ops.iquant.probe import calendar, probes, status
 
-
 # ---------------- calendar ----------------
 
 def test_trading_day_weekday_and_weekend():

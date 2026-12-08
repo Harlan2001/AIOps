@@ -1,0 +1,17 @@
+id: rb_iquant_log_bis_rdi_table_import_failed
+title: BIS RDI 目标表导入失败
+extra_params:
+  target_table:
+    regex: 'The Table ([A-Z][A-Z0-9_]*) RDI Data Import Failed\.'
+    evidence_label: 目标表
+steps: []
+finding:
+  requires: ["target_table"]
+  pending:
+    - "确认失败步骤、对应业务日任务及是否存在部分写入。"
+  recovery:
+    - "从原任务入口恢复该步骤后，核对步骤和父任务状态及目标表数据。"
+default:
+  root: "BIS 记录目标表 {target_table} 的 RDI 导入失败。"
+  action:
+    - "按同一导入线程和任务日期查前序异常，核对具体是打开文件、解析还是写入步骤失败。"

@@ -1,0 +1,12 @@
+id: rb_iquant_log_mq_consumer_handle_failed
+title: 消息消费者处理失败
+steps: []
+finding:
+  pending:
+    - "确认失败消息、最内层异常以及消息重试或入死信后的最终结果。"
+  recovery:
+    - "用消息标识确认只形成一次预期业务结果，并检查消费进度。"
+default:
+  root: "消息消费者记录了消息处理失败。"
+  action:
+    - "用队列、时间和消息标识核对同次处理的最内层异常、重试和消费状态。复核幂等状态后再补做。"

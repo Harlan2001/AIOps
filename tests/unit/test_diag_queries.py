@@ -70,6 +70,7 @@ def test_list_logs_realtime_only_matches_dimple_and_iquant(fake):
         # 同时包含 Dimple 与 iQuant 两个前缀条件
         assert "SUBSTR(source, 1, 7) = 'dimple_'" in sql
         assert "SUBSTR(source, 1, 7) = 'iquant_'" in sql
+        assert "trigger_type = 'scheduled'" in sql
         assert "source IS NULL OR source NOT IN" in sql
 
 
