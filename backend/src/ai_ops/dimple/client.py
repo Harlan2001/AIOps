@@ -29,7 +29,7 @@ class DimpleClient:
     """Dimple 平台接口客户端：鉴权 + 分页查询。"""
 
     def __init__(self, base_url, username, password,
-                 client_id="testjwtclientid", client_secret="XY7kmzoNzl100",
+                 client_id="testjwtclientid", client_secret="",
                  timeout=10):
         if not base_url:
             raise DimpleError("缺少 Dimple base_url")

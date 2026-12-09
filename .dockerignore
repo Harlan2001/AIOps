@@ -1,5 +1,5 @@
 # 目标：缩小构建上下文、避免密钥与本地缓存进入构建器，并减少缓存失效
-# 必须保留：pyproject.toml、uv.lock、README.md、src/、config/*.example
+# 必须保留：backend/ 下的工程元数据、源码及 config/*.example
 
 # ===== Git 元数据与仓库协作文件 =====
 .git/
@@ -33,7 +33,7 @@ internship-logs/
 demo_*.txt
 
 # ===== Python：虚拟环境与解释器缓存 =====
-.venv/
+**/.venv/
 venv/
 **/__pycache__/
 **/*.py[cod]
@@ -64,6 +64,8 @@ wheelhouse/
 # 若未来改为多阶段前端构建，需要重新开放 frontend/ 及其依赖锁文件
 frontend/
 tests/
+backend/tests/
+backend/dist/
 scripts/
 demo/
 docs/

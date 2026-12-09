@@ -288,8 +288,8 @@ def test_normalize_targets_legacy_flat():
 
 def test_multi_target_multi_format(monkeypatch, tmp_path):
     trees = {
-        "10.242.184.49": ({"/a/runtime.log": NPE_BYTES}, 101),
-        "10.242.184.50": ({"/b/error.log": QTP_BYTES}, 202),
+        "192.0.2.12": ({"/a/runtime.log": NPE_BYTES}, 101),
+        "192.0.2.13": ({"/b/error.log": QTP_BYTES}, 202),
     }
     FakeSshMulti.created = []
     monkeypatch.setattr(
@@ -301,9 +301,9 @@ def test_multi_target_multi_format(monkeypatch, tmp_path):
                      "include_levels": ["ERROR"],
                      "max_bytes_per_run": 1000000, "format": "var_log"},
         "targets": [
-            {"name": "svc-a", "host": "10.242.184.49",
+            {"name": "svc-a", "host": "192.0.2.12",
              "files": ["/a/runtime.log"]},
-            {"name": "svc-b", "host": "10.242.184.50", "format": "qtp",
+            {"name": "svc-b", "host": "192.0.2.13", "format": "qtp",
              "files": ["/b/error.log"]},
         ],
     }
@@ -314,10 +314,10 @@ def test_multi_target_multi_format(monkeypatch, tmp_path):
     assert s["status"] == "ok"
     assert (s["targets"], s["files"], s["diagnosed"]) == (2, 2, 2)
     # 每个 host 各创建一个连接。
-    assert sorted(FakeSshMulti.created) == ["10.242.184.49", "10.242.184.50"]
+    assert sorted(FakeSshMulti.created) == ["192.0.2.12", "192.0.2.13"]
     # 状态按 host|file 主键隔离，两个 key 都存在且 offset 已推进。
-    assert cursor.file_state(cursor.make_file_key("10.242.184.49", "/a/runtime.log"))["offset"] == len(NPE_BYTES)
-    assert cursor.file_state(cursor.make_file_key("10.242.184.50", "/b/error.log"))["offset"] == len(QTP_BYTES)
+    assert cursor.file_state(cursor.make_file_key("192.0.2.12", "/a/runtime.log"))["offset"] == len(NPE_BYTES)
+    assert cursor.file_state(cursor.make_file_key("192.0.2.13", "/b/error.log"))["offset"] == len(QTP_BYTES)
     # var_log 与 qtp 里的 NPE 都正确归类到同一 runbook 类型。
     assert all(r["source"] == "iquant_log_npe"
                for recs, _ in svc.calls for r in recs)
@@ -334,15 +334,15 @@ def test_same_host_connection_reused(monkeypatch, tmp_path):
         "defaults": {"include_levels": ["ERROR"], "max_bytes_per_run": 1000000,
                      "format": "qtp"},
         "targets": [
-            {"name": "t1", "host": "10.242.184.50", "files": ["/b1/error.log"]},
-            {"name": "t2", "host": "10.242.184.50", "files": ["/b2/error.log"]},
+            {"name": "t1", "host": "192.0.2.13", "files": ["/b1/error.log"]},
+            {"name": "t2", "host": "192.0.2.13", "files": ["/b2/error.log"]},
         ],
     }
     monkeypatch.setattr(LC, "load_log_config", lambda: cfg)
     s = LC.run_log_collection(
         svc=FakeSvc(), cursor=LC.LogCursorStore(path=tmp_path / "c.json"))
     # 同 host 两个 target 只建一条连接，两个文件都正常诊断。
-    assert FakeSshMulti.created == ["10.242.184.50"]
+    assert FakeSshMulti.created == ["192.0.2.13"]
     assert (s["files"], s["diagnosed"]) == (2, 2)
 
 

@@ -3,7 +3,7 @@ import { ref } from 'vue'
 import { message } from 'ant-design-vue'
 
 import { investigateIquant } from '@/api/diagnose'
-import ReadonlySqlPreview from '@/components/ReadonlySqlPreview.vue'
+import ReadonlySqlPreview from './ReadonlySqlPreview.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import type { CoreInvestigationRun } from '@/types/contract'
 import { writeClipboard } from '@/utils/clipboard'

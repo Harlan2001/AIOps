@@ -18,12 +18,11 @@ from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
 
 from ai_ops import reporting
-from ai_ops.engine import iquant_core, iquant_log
 from ai_ops.engine.db import DatabaseUnavailable
 from ai_ops.engine.error_records import RecordKeyError
+from ai_ops.iquant import bis_call_investigation, iquant_core, iquant_log
 from ai_ops.iquant.preopen import store as preopen_store
 from ai_ops.iquant.probe import store as probe_store
-from ai_ops.ops import bis_call_investigation
 from ai_ops.scheduler import runner as scheduler_runner
 from ai_ops.service import MAX_BATCH, DiagnosticService
 from ai_ops.store import diag_repo

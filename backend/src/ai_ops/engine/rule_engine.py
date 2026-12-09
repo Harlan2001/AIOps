@@ -5,16 +5,16 @@ import warnings
 from collections import defaultdict
 
 from ai_ops import rules_store
-from ai_ops.engine import (
+from ai_ops.engine import parser as P
+from ai_ops.engine.db import query
+from ai_ops.engine.semantic import SemanticMatcher
+from ai_ops.iquant import (
     bis_call_analysis,
     bis_evidence,
     iquant_core,
     iquant_log,
     iquant_log_archive,
 )
-from ai_ops.engine import parser as P
-from ai_ops.engine.db import query
-from ai_ops.engine.semantic import SemanticMatcher
 
 _BIND_RE = re.compile(r"(?<!:):([A-Za-z_]\w*)")
 

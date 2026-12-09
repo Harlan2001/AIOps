@@ -10,7 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ai_ops.api import app
-from ai_ops.engine import iquant_log_archive
+from ai_ops.iquant import iquant_log_archive
 from ai_ops.store.diag_repo import build_entry
 
 

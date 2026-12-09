@@ -5,7 +5,7 @@ from pathlib import Path
 from yaml import YAMLError
 
 from ai_ops.config import load_config
-from ai_ops.engine.iquant_log import HEADER
+from ai_ops.iquant.iquant_log import HEADER
 
 _CORRELATION_KEYS = ("time", "env", "service", "pid", "thread", "trace", "path")
 _MAX_ARCHIVE_BYTES = 8 * 1024 * 1024

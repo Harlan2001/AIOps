@@ -42,7 +42,7 @@ logger = logging.getLogger(__name__)
 
 _DEFAULTS = {
     "enabled": False,
-    "host": "10.242.184.49",
+    "host": "",
     "port": 22,
     "username": "admin",
     "password": "",

@@ -38,44 +38,35 @@ HTTP 默认**纯规则、零 token、数据不出内网**；仅当调用方显�
 诊断结论**以现场查库事实为准**；知识库只读 SQL 默认不执行、标注"未现场核实"；
 证据不足时如实给低置信度与排查方向，禁止臆测、禁止改库。
 
-## 三、目录结构（单包 src 布局）
+## 三、目录结构
 
-```
+```text
 AIOps/
-├── pyproject.toml             uv 工程；console 脚本 ai-ops（Python 3.12）
-├── Dockerfile / docker-compose.yml / .env.example   私有化容器化交付
-├── config/
-│   ├── db.yaml.example / llm.yaml.example / kb.yaml.example   配置模板（入库）
-│   └── db.yaml / llm.yaml / kb.yaml      真实配置（gitignore，含密钥不入库）
-├── src/ai_ops/                唯一随 wheel 发布的 Python 包
-│   ├── cli.py                 统一命令行入口（ai-ops）
-│   ├── pipeline.py            诊断编排 + 决策（稳定契约 diagnose(rec)；含 telemetry 打标）
-│   ├── telemetry.py           观测基线：路径统计 / LLM 降本率汇总
-│   ├── service.py             业务逻辑层（取数 → 诊断 → 组装报告；供 CLI/API/页面复用）
-│   ├── api.py                 FastAPI 薄壳（/healthz /v1/diagnose /v1/batch-diagnose /v1/records /v1/rules）
-│   ├── reporting.py           报告渲染（混合 / 纯规则，含降级提示）
-│   ├── contract.py            TypedDict 数据契约
-│   ├── paths.py / config.py   路径解析（AIOPS_* 环境变量 > var/ > /app）/ YAML 配置 + 环境覆盖
-│   ├── rules_store.py         规则包加载（包内基线 + AIOPS_RULES_DIR 外挂覆盖）
-│   ├── evidence.py            知识卡中立格式化
-│   ├── engine/                db(只读封装) / parser(骨架归一) / rule_engine(20类型)
-│   │                            error_records(7 表取数) / schema_check(977 表清单校验)
-│   ├── kb/                    Dimple 知识库适配（本地 BM25、门禁、降级）
-│   ├── llm/                   OpenAI 兼容客户端 + 兜底提示词
-│   ├── assets/rules/          规则包资产（随 wheel 打包）
-│   │   ├── errors.yaml / noise_rules.yaml
-│   │   └── runbooks/          20 份只读诊断树（rb_*.yaml）
-│   └── ops/                   常驻自检：doctor / llm_probe / kb_selftest
-├── scripts/                   工程脚本（coverage_scan 覆盖率扫描；不打包）
-├── tests/                     unit / integration（52 项，离线可跑）
-└── var/                       运行时资产（gitignore）：reports/
+├── frontend/                  Vue 前端、Vite 构建和前端测试
+├── backend/
+│   ├── pyproject.toml / uv.lock  Python 工程与依赖
+│   ├── src/ai_ops/
+│   │   ├── api.py / service.py / pipeline.py  API 与诊断流程
+│   │   ├── dimple/            Dimple 客户端和采集
+│   │   ├── iquant/            iQuant 采集、专项取证、服务探测和开盘检查
+│   │   ├── engine/ / store/   通用诊断、只读查询与结果存储
+│   │   ├── assets/rules/      随 Python 包发布的规则和 Runbook
+│   │   └── ops/               环境与依赖自检
+│   └── tests/                 后端单元测试和集成测试
+├── config/                    配置模板和本地运行配置
+├── docs/                      接入、架构和排查文档
+├── scripts/                   运维和评估脚本
+├── var/                       本地数据、采集进度和归档资料
+└── start.ps1 / Dockerfile / docker-compose.yml
 ```
+
+项目文档入口见 [文档索引](docs/README.md)。
 
 ## 四、环境与配置
 
 ```powershell
-uv sync                      # 安装内核依赖（uv 0.12+，Python 3.12）
-uv sync --extra api          # API 服务（fastapi/uvicorn/pydantic）
+uv --directory backend sync                      # 安装内核依赖（uv 0.12+，Python 3.12）
+uv --directory backend sync --extra api          # API 服务（fastapi/uvicorn/pydantic）
 ```
 
 - 内核依赖仅 `py-opengauss`（GaussDB 驱动）+ `pyyaml`；无任何 ML 依赖、无模型文件。
@@ -106,24 +97,24 @@ Windows PowerShell 一键启动 FastAPI 后端和 Vue 前端（首次启动自�
 ```powershell
 $env:PYTHONIOENCODING="utf-8"
 
-uv run python -m ai_ops.ops.doctor                         # 环境/资产/连通一键自检
-uv run ai-ops --text "本地报单号没有递增!"                  # 自由文本诊断（规则快路）
-uv run ai-ops --source ftr_err --date 20261030             # 按来源/日期取数诊断
-uv run ai-ops --text "..." --force-llm                    # 强制 LLM 兜底
-uv run ai-ops --rule --text "[合约=>Au9999]结算价不存在"     # 纯规则模式
-uv run ai-ops --source ftr_err --date 20261030 --limit 500 # 批量回放（尾部输出降本率观测行）
-uv run ruff check .                                        # Python 静态检查
-uv run pytest --cov=src/ai_ops --cov-report=term-missing   # 127 项测试 + 覆盖率门禁（离线可跑）
+uv --directory backend run python -m ai_ops.ops.doctor                         # 环境/资产/连通一键自检
+uv --directory backend run ai-ops --text "本地报单号没有递增!"                  # 自由文本诊断（规则快路）
+uv --directory backend run ai-ops --source ftr_err --date 20261030             # 按来源/日期取数诊断
+uv --directory backend run ai-ops --text "..." --force-llm                    # 强制 LLM 兜底
+uv --directory backend run ai-ops --rule --text "[合约=>Au9999]结算价不存在"     # 纯规则模式
+uv --directory backend run ai-ops --source ftr_err --date 20261030 --limit 500 # 批量回放（尾部输出降本率观测行）
+uv --directory backend run ruff check .                                        # Python 静态检查
+uv --directory backend run pytest --cov=src/ai_ops --cov-report=term-missing   # 单元测试 + 覆盖率门禁（离线可跑）
 npm --prefix frontend run lint                             # 前端 ESLint
 npm --prefix frontend run test:coverage                    # 前端 Vitest + 覆盖率门禁
 npm --prefix frontend run build                            # TypeScript 检查 + 生产构建
 
 # API 服务（uvicorn 单进程起步）
-uvicorn ai_ops.api:app --host 0.0.0.0 --port 8000
+uv --directory backend run --extra api uvicorn ai_ops.api:app --host 0.0.0.0 --port 8000
 #   文档 http://127.0.0.1:8000/docs；健康自检 GET /healthz
 
 # 覆盖率扫描（数据驱动补规则入口；连 GaussDB）
-uv run python scripts/coverage_scan.py
+uv --directory backend run python ../scripts/coverage_scan.py
 ```
 
 ## 六、实测效果（7 张历史表，GaussDB 实测）
@@ -163,7 +154,7 @@ uv run python scripts/coverage_scan.py
 
 ## 十、如何新增一类报错
 
-- **高频类型**：在 `src/ai_ops/assets/rules/runbooks/` 增加一份只读诊断树 YAML（`errors.yaml` 注册
+- **高频类型**：在 `backend/src/ai_ops/assets/rules/runbooks/` 增加一份只读诊断树 YAML（`errors.yaml` 注册
   type + keywords），引擎不动；发布期可用 `AIOPS_RULES_DIR` 外挂覆盖，不必重新打包。
   也可从知识库诊断卡派生只读 SQL 模板，经专家审核后固化。
 - **先观测再补**：跑 `coverage_scan.py` 看未覆盖高频骨架——若语义已被现有类型覆盖，补关键词即可

@@ -72,11 +72,11 @@ EVENT_STATUS_CN = {
 
 _DEFAULTS = {
     "enabled": False,
-    "base_url": "http://10.242.184.55:1080",
+    "base_url": "",
     "username": "admin",
     "password": "",
     "client_id": "testjwtclientid",
-    "client_secret": "XY7kmzoNzl100",
+    "client_secret": "",
     "timeout": 10,
     "interval_minutes": 5,
     "page_size": 100,
@@ -105,7 +105,7 @@ def build_client(cfg=None):
         username=cfg["username"],
         password=cfg["password"],
         client_id=cfg.get("client_id") or "testjwtclientid",
-        client_secret=cfg.get("client_secret") or "XY7kmzoNzl100",
+        client_secret=cfg.get("client_secret") or "",
         timeout=cfg.get("timeout", 10),
     )
 

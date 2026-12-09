@@ -22,8 +22,8 @@ RUN apt-get update \
     && python3 -m pip install --no-cache-dir --break-system-packages uv
 
 # 依赖锁文件 + 工程元数据先行（利用层缓存）
-COPY pyproject.toml uv.lock README.md ./
-COPY src ./src
+COPY backend/pyproject.toml backend/uv.lock backend/README.md ./
+COPY backend/src ./src
 # 仅拷贝配置模板；真实配置（含密钥）由挂载/环境变量注入，绝不打进镜像
 COPY config/*.example ./config/
 
