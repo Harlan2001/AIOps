@@ -178,6 +178,23 @@ def inspect(path, case):
         no_counterparty = origin.get("counterparty_required") is False and code is None
 
     original, argument = _field(before, "trade_part"), _field(before, "inst_id")
+    # A provisioned, point-in-time audit export can provide the stored value.
+    # It does not show what the caller actually read or sent.
+    historical_value = None
+    if record:
+        history_rows = [(row, source) for row, source in call_rows
+                        if row.get("result_id") == record["result_id"]
+                        and _same_time(row.get("as_of"), case.get("error_time"))
+                        and "trade_part" in row]
+        history, source, conflict = _unique(history_rows, "risk_snapshot_at_error", "fiims-risk")
+        observed = _field(history, "trade_part")
+        if conflict or observed["state"] != "unknown":
+            historical_value = {
+                "label": "故障时在库 TRADE_PART",
+                "state": "ambiguous" if conflict else observed["state"],
+                "value": observed["value"],
+                "source": source,
+            }
     outbound_value = read_query_parameter(outbound.get("request_url"))
     inbound_value = read_query_parameter(inbound.get("request_url"))
     if native and not outbound_conflict and outbound_value["state"] == "unknown":
@@ -203,4 +220,5 @@ def inspect(path, case):
     return {"status": "ok" if any(row["state"] != "unknown" for row in evidence) else "not_run",
             "detail": finding["detail"], "finding": finding, "call_id": call_id, "record": record,
             "caller": "fiims-risk" if outbound or native else None, "evidence": evidence,
-            "identity": identity, "no_counterparty": no_counterparty, "order_source": origin_source if no_counterparty else ""}
+            "identity": identity, "no_counterparty": no_counterparty,
+            "historical_value": historical_value, "order_source": origin_source if no_counterparty else ""}

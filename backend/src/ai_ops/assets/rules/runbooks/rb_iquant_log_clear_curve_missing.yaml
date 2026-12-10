@@ -7,6 +7,8 @@ id: rb_iquant_log_clear_curve_missing
 title: fiims-clear 债券日度指标计算缺少曲线
 steps: []
 finding:
+  source_refs:
+    - "fiims_clear @ 62702f903470 · DailyDVServiceImpl.java:103–106, 143–182"
   pending:
     - "用计算日期和债券代码核对实际选择的曲线标识、曲线日期以及构建结果。"
   recovery:

@@ -61,7 +61,7 @@ def test_iquant_log_rules_do_not_match_business_inputs(engine):
 TRADER_INFO = (
     "[2026-12-02 14:12:38.269 +0800] [DEV] [bis] [100] [http-exec-8] [] [trace1] [] "
     "[/v1/inst/info/get] [ INFO] com.kingstar.ceres.bis.facade.impl.CfetsTraderRelationFacadeImpl "
-    "267 :enter queryTraderAndOperator:查询operatorId=,traderId=映射的本方交易员机构信息"
+    "267 : enter queryTraderAndOperator:查询operatorId=,traderId=映射的本方交易员机构信息"
 )
 TRADER_ERROR = (
     "[2026-12-02 14:12:38.408 +0800] [DEV] [bis] [100] [http-exec-8] [] [trace1] [] "
@@ -200,7 +200,9 @@ def test_collected_event_uses_raw_stack_and_keeps_generic_fallback(engine, excep
 
 @pytest.mark.parametrize("has_context", [True, False])
 def test_bis_readonly_snapshot_needs_matching_trace(engine, monkeypatch, has_context):
-    monkeypatch.setattr(bis_evidence, "load_config", lambda _: {"enabled": True})
+    monkeypatch.setattr(bis_evidence, "load_config", lambda _: {
+        "enabled": True, "environment": "DEV", "schema": "commons", "database": "postgres",
+    })
     calls = []
 
     def query(sql, params, cfg):
@@ -226,23 +228,30 @@ def test_bis_readonly_snapshot_needs_matching_trace(engine, monkeypatch, has_con
         assert not calls
 
 
-def test_readonly_snapshot_binds_values_and_uses_readonly_transaction(monkeypatch):
+def test_readonly_snapshot_binds_values_without_transaction_or_set(monkeypatch):
     connection = MagicMock()
+    connection.closed = False
     result_stmt = MagicMock(return_value=[("31",)])
     result_stmt.column_names = ["id"]
-    connection.prepare.side_effect = [MagicMock(), result_stmt]
-    connect = MagicMock(return_value=connection)
-    monkeypatch.setattr(db.py_opengauss, "open", connect)
+    connection.prepare.return_value = result_stmt
+    fit = MagicMock(return_value=lambda: connection)
+    monkeypatch.setattr(db.driver.default, "fit", fit)
     cfg = {"host": "example.test", "port": 15400, "database": "bis", "user": "reader", "password": "sample"}
 
     cols, rows = db.query_readonly_snapshot("SELECT id WHERE operator_id = :op", {"op": "O'Reilly"}, cfg)
 
     assert (cols, rows) == (["id"], [("31",)])
-    connect.assert_called_once_with("opengauss://reader:sample@example.test:15400/bis", connect_timeout=3)
-    connection.xact.assert_called_once_with(mode="READ ONLY")
-    connection.prepare.assert_any_call("SELECT id WHERE operator_id = $1")
+    assert fit.call_args.kwargs["database"] == "bis"
+    connection.connect.assert_called_once()
+    connection.xact.assert_not_called()
+    connection.prepare.assert_called_once_with("SELECT id WHERE operator_id = $1")
     result_stmt.assert_called_once_with("O'Reilly")
     connection.close.assert_called_once()
+    with pytest.raises(PermissionError):
+        db.query_readonly_snapshot("SELECT id FROM risk.risk_result FOR UPDATE", {}, cfg)
+    with pytest.raises(db.SnapshotConfigurationError):
+        db.query_readonly_snapshot("SELECT 1", {}, {**cfg, "password": ""})
+    assert fit.call_count == 1
 
 
 def test_readonly_preview_keeps_missing_binds_and_escapes_literals():
@@ -255,19 +264,29 @@ def test_readonly_preview_keeps_missing_binds_and_escapes_literals():
 
 
 def test_rdi_snapshot_reports_current_task_and_step(monkeypatch):
-    monkeypatch.setattr(bis_evidence, "load_config", lambda _: {"enabled": True})
+    monkeypatch.setattr(bis_evidence, "load_config", lambda _: {
+        "enabled": True, "environment": "DEV", "schema": "commons",
+    })
     keys = {"day": "20261202", "category": "11", "task": "20", "step": "1"}
     query = MagicMock(return_value=(
         ["step_id", "task_status", "step_status"], [("0", "-1", None), ("1", None, "0")],
     ))
     monkeypatch.setattr(bis_evidence, "query_readonly_snapshot", query)
 
-    result, = bis_evidence.check("iquant_log_bis_rdi_file_missing", [{"query_keys": keys}])
+    result, = bis_evidence.check("iquant_log_bis_rdi_file_missing", [{"query_keys": keys}], environment="DEV")
 
     sql, params, _ = query.call_args.args
-    assert "FROM t_init_task" in sql
+    assert "FROM commons.t_init_task" in sql
     assert params == keys
     assert "当前任务状态为 失败" in result["r"]["message"]
     assert "当前步骤状态为 0" in result["r"]["message"]
     assert "task_id = '20'" in result["r"]["query"]["sql"]
     assert "step_id IN ('0', '1')" in result["r"]["query"]["sql"]
+
+    query.side_effect = db.py_opengauss.exceptions.InsufficientPrivilegeError(
+        "opaque permission error", code="42501",
+    )
+    denied, = bis_evidence.check("iquant_log_bis_rdi_file_missing", [{"query_keys": keys}], environment="DEV")
+    assert denied["r"]["status"] == "denied"
+    assert "opaque permission error" not in denied["r"]["error"]
+    assert "matched" not in denied["r"]

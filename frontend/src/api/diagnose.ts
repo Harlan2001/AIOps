@@ -1,6 +1,6 @@
 import { http } from './client'
 import type { AxiosRequestConfig } from 'axios'
-import type { BatchResponse, CoreInvestigationRun, DiagnosisResult, InvestigationRun } from '@/types/contract'
+import type { BatchResponse, DiagnosisResult, InvestigationWorkflowResult } from '@/types/contract'
 
 export interface DiagnosePayload {
   text?: string
@@ -19,16 +19,11 @@ export function diagnose(payload: DiagnosePayload, config?: AxiosRequestConfig) 
     .then((res) => res.data)
 }
 
-export function investigateBisMissingParameter(text: string) {
-  return http
-    .post<InvestigationRun>('/v1/diagnose/bis-missing-parameter/investigate', { text })
-    .then((res) => res.data)
-}
-
-export function investigateIquant(text: string) {
-  return http
-    .post<CoreInvestigationRun>('/v1/diagnose/iquant/investigate', { text })
-    .then((res) => res.data)
+export function runInvestigationWorkflow(text: string, selection?: { runId: string; stepId: string }, config?: AxiosRequestConfig) {
+  const body = selection
+    ? { text, action: 'query', run_id: selection.runId, step_id: selection.stepId }
+    : { text, action: 'inspect' }
+  return http.post<InvestigationWorkflowResult>('/v1/diagnose/workflow', body, config).then(res => res.data)
 }
 
 // 批量回放需对每条记录跑取证，耗时较长，单独放宽到 5 分钟。
