@@ -3,8 +3,7 @@
 
 优先级统一为：AIOPS_* 环境变量 > 仓库根下 var/（开发态，自动探测仓库根）
 > 容器默认路径 /app。
-- 开发态：本文件位于 <仓库根>/src/ai_ops/paths.py，向上查找同时含
-  pyproject.toml 与 src/ai_ops 的目录即仓库根；
+- 开发态：后端工程位于 <仓库根>/backend，配置和运行数据仍从仓库根读取；
 - 容器/已安装态：探测不到仓库根，路径全部来自环境变量或 /app 默认值，
   绝不靠 cwd 或 __file__ 上两级猜测。
 
@@ -25,6 +24,8 @@ _DIRS = {
 def _detect_repo_root():
     for parent in Path(__file__).resolve().parents:
         if (parent / "pyproject.toml").is_file() and (parent / "src" / "ai_ops").is_dir():
+            if parent.name == "backend" and (parent.parent / "frontend" / "package.json").is_file():
+                return parent.parent
             return parent
     return None
 

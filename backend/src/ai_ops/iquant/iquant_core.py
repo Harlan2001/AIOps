@@ -5,8 +5,8 @@ from urllib.parse import urlsplit
 from yaml import YAMLError
 
 from ai_ops.config import load_config
-from ai_ops.engine import bis_evidence, iquant_core_db, iquant_log
-from ai_ops.engine.iquant_core_logs import (
+from ai_ops.iquant import bis_evidence, iquant_core_db, iquant_log
+from ai_ops.iquant.iquant_core_logs import (
     CORE_SERVICES,
     archived_files,
     find_anchor,

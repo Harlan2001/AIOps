@@ -9,7 +9,7 @@
 enabled: false
 
 # Dimple 平台基础地址（接口网关根，不含具体业务路径）。
-base_url: "http://10.253.162.119:9000"
+base_url: "http://192.0.2.11:9000"
 
 # 登录账号与口令（口令建议用环境变量 AIOPS_DIMPLE_PASSWORD 注入，不在此留明文）。
 username: "admin"
@@ -17,7 +17,7 @@ password: ""
 
 # OAuth2 客户端凭证（对应登录请求头 Basic base64(client_id:client_secret)）。
 client_id: "testjwtclientid"
-client_secret: "XY7kmzoNzl100"
+client_secret: ""
 
 # 单次 HTTP 超时（秒）。
 timeout: 10

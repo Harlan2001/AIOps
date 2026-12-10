@@ -5,8 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ai_ops.api import app
-from ai_ops.engine import bis_call_analysis, bis_parameter_evidence
-from ai_ops.ops import bis_call_investigation
+from ai_ops.iquant import bis_call_analysis, bis_call_investigation, bis_parameter_evidence
 
 TRACE = "test-bis-trace"
 BIS_LOG = (

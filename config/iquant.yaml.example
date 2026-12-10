@@ -9,7 +9,7 @@
 enabled: false
 
 # iQuant 平台基础地址（接口网关根，不含具体业务路径）。
-base_url: "http://10.242.184.55:1080"
+base_url: "http://192.0.2.10:1080"
 
 # 登录账号与口令（iQuant 登录为明文提交，不做 RSA 加密；
 # 口令建议用环境变量 AIOPS_IQUANT_PASSWORD 注入，不在此留明文）。
@@ -18,7 +18,7 @@ password: ""
 
 # OAuth2 客户端凭证（对应登录请求头 Basic base64(client_id:client_secret)）。
 client_id: "testjwtclientid"
-client_secret: "XY7kmzoNzl100"
+client_secret: ""
 
 # 单次 HTTP 超时（秒）。
 timeout: 10

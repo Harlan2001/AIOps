@@ -12,6 +12,7 @@ if ($BackendOnly -and $FrontendOnly) {
 }
 
 $projectRoot = $PSScriptRoot
+$backendDir = Join-Path $projectRoot 'backend'
 $frontendDir = Join-Path $projectRoot 'frontend'
 $startBackend = -not $FrontendOnly
 $startFrontend = -not $BackendOnly
@@ -55,7 +56,7 @@ if ($startBackend) {
     Write-Host '正在启动 FastAPI 后端...' -ForegroundColor Cyan
     $backendCommand = "`$Host.UI.RawUI.WindowTitle = 'AIOps Backend'; uv run --extra api uvicorn ai_ops.api:app --host 127.0.0.1 --port 8000 --reload"
     Start-Process -FilePath $powerShellExe `
-        -WorkingDirectory $projectRoot `
+        -WorkingDirectory $backendDir `
         -ArgumentList '-NoExit', '-Command', $backendCommand
 }
 

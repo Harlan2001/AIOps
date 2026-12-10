@@ -7,8 +7,8 @@ from urllib.parse import parse_qs, urlsplit
 from yaml import YAMLError
 
 from ai_ops.config import load_config
-from ai_ops.engine.iquant_log import HEADER
-from ai_ops.engine.iquant_log_archive import log_location, log_sources
+from ai_ops.iquant.iquant_log import HEADER
+from ai_ops.iquant.iquant_log_archive import log_location, log_sources
 
 BIS_PATH = "/v1/inst/bank_party_info/query"
 BIS_MISSING_PARAMETER_RULE = "iquant_log_bis_missing_request_parameter"

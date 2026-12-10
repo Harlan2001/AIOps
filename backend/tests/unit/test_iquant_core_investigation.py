@@ -2,8 +2,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ai_ops.api import app
-from ai_ops.engine import iquant_core, iquant_core_db
 from ai_ops.engine.rule_engine import Engine
+from ai_ops.iquant import iquant_core, iquant_core_db
 
 
 def log(service, second, message, *, level="INFO", thread="worker", pid="9", trace="", path=""):

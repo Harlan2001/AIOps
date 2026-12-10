@@ -3,8 +3,8 @@ import json
 import re
 from datetime import datetime
 
-from ai_ops.engine.bis_call_analysis import BIS_PATH, read_query_parameter
-from ai_ops.engine.iquant_log_archive import log_location, read_live_log
+from ai_ops.iquant.bis_call_analysis import BIS_PATH, read_query_parameter
+from ai_ops.iquant.iquant_log_archive import log_location, read_live_log
 
 _ID = re.compile(r"[A-Za-z0-9_-]{1,80}")
 _CODES = {"party_id": re.compile(r"[A-Za-z0-9]{6}"), "inst_id": re.compile(r"[A-Za-z0-9]{21}")}
