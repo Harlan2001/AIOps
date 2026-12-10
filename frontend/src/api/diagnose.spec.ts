@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { http } from './client'
-import { diagnose, investigateBisMissingParameter, investigateIquant } from './diagnose'
+import { diagnose, runInvestigationWorkflow } from './diagnose'
 
 vi.mock('./client', () => ({ http: { post: vi.fn() } }))
 const post = vi.mocked(http.post)
@@ -23,15 +23,13 @@ describe('iQuant diagnosis requests', () => {
     expect(post).toHaveBeenCalledWith('/v1/diagnose', payload, config)
   })
 
-  it.each([
-    { investigate: investigateBisMissingParameter, path: '/v1/diagnose/bis-missing-parameter/investigate' },
-    { investigate: investigateIquant, path: '/v1/diagnose/iquant/investigate' },
-  ])('sends the original log to $path and returns the investigation', async ({ investigate, path }) => {
-    const result = { handoff: '原始日志中的只读取证结果' }
-    post.mockResolvedValue({ data: result })
+  it('only sends the run and step identifiers when the operator chooses a query', async () => {
+    post.mockResolvedValue({ data: {} })
+    await runInvestigationWorkflow(text)
+    await runInvestigationWorkflow(text, { runId: 'run-1', stepId: 'risk_snapshot' })
 
-    await expect(investigate(text)).resolves.toBe(result)
-    expect(post).toHaveBeenCalledTimes(1)
-    expect(post).toHaveBeenCalledWith(path, { text })
+    expect(post).toHaveBeenNthCalledWith(1, '/v1/diagnose/workflow', { text, action: 'inspect' }, undefined)
+    expect(post).toHaveBeenNthCalledWith(2, '/v1/diagnose/workflow',
+      { text, action: 'query', run_id: 'run-1', step_id: 'risk_snapshot' }, undefined)
   })
 })

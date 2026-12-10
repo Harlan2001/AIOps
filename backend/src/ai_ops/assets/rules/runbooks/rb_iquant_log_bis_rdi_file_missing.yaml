@@ -17,6 +17,8 @@ extra_params:
     evidence_label: 失败位置
 steps: []
 finding:
+  source_refs:
+    - "ceres_bis @ 2dfdafc92489 · RDIParseHandler.java:37–54, 92–112, 122–136"
   requires: [rdi_file_path]
   pending:
     - "核对同业务日的文件投递记录，以及对应任务和步骤的最终落库状态。"

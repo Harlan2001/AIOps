@@ -14,6 +14,8 @@ extra_params:
     evidence_label: 失败位置
 steps: []
 finding:
+  source_refs:
+    - "ceres_bis @ 2dfdafc92489 · UserInfoController.java:265–267 · IUserInfoRestful.java:50–51"
   requires: [missing_field]
   pending:
     - "核对 {missing_field} 对应的来源记录和调用方出站请求。相同链路只表明请求相关，直接调用关系以出站记录为准。"

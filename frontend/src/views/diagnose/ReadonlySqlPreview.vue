@@ -25,7 +25,7 @@ async function copySql() {
       </a-button>
     </div>
     <p v-if="query.missing.length" class="query-missing">
-      运行前填写参数 {{ query.missing.map(name => `:${name}`).join('、') }}
+      当前证据还不能绑定 {{ query.missing.map(name => `:${name}`).join('、') }}。
     </p>
     <pre class="query-preview" tabindex="0" aria-label="只读查询 SQL">{{ query.sql }}</pre>
   </div>

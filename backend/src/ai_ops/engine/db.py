@@ -7,8 +7,13 @@
   py-opengauss 的 $1/$2 位置参数；正确跳过 PG 的 :: 类型转换。
 """
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import datetime, timezone
 
 import py_opengauss
+from py_opengauss import driver
+from py_opengauss.driver.pq3 import Settings
 
 from ..config import load_config
 
@@ -21,6 +26,9 @@ _NAME_RE = re.compile(r"(?<!:):([A-Za-z_]\w*)")
 # 经 URL 连接时会破坏 userinfo / 权威段结构的字符（py-opengauss 不解析百分号编码，
 # 这些字符无法用 %xx 绕过，遇到需直接报错，提示更换不含这些字符的账号口令）
 _UNSAFE_RE = re.compile(r"[@:/?#]")
+_SNAPSHOT_UNSUPPORTED = re.compile(r";|--|/\*|\b(?:INTO|FOR\s+(?:UPDATE|SHARE|NO\s+KEY|KEY\s+SHARE))\b",
+                                   re.IGNORECASE)
+_SNAPSHOT_SCOPE = ContextVar("workflow_snapshot_scope", default=None)
 
 
 class DatabaseUnavailable(Exception):
@@ -28,6 +36,23 @@ class DatabaseUnavailable(Exception):
 
     服务/API 据此返回 503 或降级，而不是笼统的 500。
     """
+
+
+class SnapshotConfigurationError(ValueError):
+    """只读连接配置缺少数据库、端点或凭据。"""
+
+
+class SnapshotScopeChanged(ValueError):
+    """The executed query no longer matches the scope shown in the workflow."""
+
+
+@contextmanager
+def bind_snapshot_scope(snapshot):
+    token = _SNAPSHOT_SCOPE.set(snapshot)
+    try:
+        yield
+    finally:
+        _SNAPSHOT_SCOPE.reset(token)
 
 
 def _dsn(cfg):
@@ -95,6 +120,21 @@ def readonly_sql_preview(sql, params=None):
     return {"sql": _NAME_RE.sub(display, sql.strip()).rstrip(";") + ";", "missing": missing}
 
 
+def snapshot_query_plan(sql, params=None):
+    """Expose the template and its bound business parameters, without connection credentials."""
+    values = params or {}
+    preview = readonly_sql_preview(sql, values)
+    return {
+        **preview,
+        "template": sql.strip(),
+        "parameters": [
+            {"name": name, "value": values[name]}
+            for name in dict.fromkeys(_NAME_RE.findall(sql))
+            if name in values and name not in preview["missing"]
+        ],
+    }
+
+
 def query(sql, params=None, limit=None):
     """执行只读 SELECT，返回 (列名list, 行list)。"""
     if _WRITE_RE.match(sql.strip()):
@@ -113,15 +153,70 @@ def query(sql, params=None, limit=None):
 
 
 def query_readonly_snapshot(sql, params, cfg):
-    """执行部署授权的业务库 SELECT，连接配置与默认业务库独立。"""
-    if not re.match(r"^SELECT\b", sql.strip(), re.IGNORECASE):
+    """仅执行服务端固定的业务库 SELECT，不开启显式事务。"""
+    if not re.match(r"^SELECT\b", sql.strip(), re.IGNORECASE) or _SNAPSHOT_UNSUPPORTED.search(sql):
         raise PermissionError("只读快照仅允许 SELECT")
+    if not all(cfg.get(key) for key in ("host", "port", "database", "user", "password")):
+        raise SnapshotConfigurationError("业务库只读配置不完整")
+    if expected := _SNAPSHOT_SCOPE.get():
+        target = expected["target"]
+        if (expected.get("query") != snapshot_query_plan(sql, params)
+                or any(target.get(key) != cfg.get(key) for key in ("database", "environment"))):
+            raise SnapshotScopeChanged("业务库查询范围与已确认的计划不一致")
     pg_sql, values = _bind(sql, params)
-    conn = py_opengauss.open(_dsn(cfg), connect_timeout=3)
+    connector = driver.default.fit(
+        host=cfg["host"], port=int(cfg["port"]), database=cfg["database"],
+        user=cfg["user"], password=cfg["password"], connect_timeout=3, sslmode="prefer",
+        # 作为连接启动参数发送，避免为此执行会话 SQL。
+        settings={"statement_timeout": "3000", "standard_conforming_strings": "on"},
+    )
+    conn = connector()
+    conn.settings = _SnapshotSettings(conn)
     try:
-        with conn.xact(mode="READ ONLY"):
-            conn.prepare("SET LOCAL statement_timeout = '3000ms'")()
-            stmt = conn.prepare(pg_sql)
-            return list(stmt.column_names or []), list(stmt(*values))
+        conn.connect()
+        stmt = conn.prepare(pg_sql)
+        return list(stmt.column_names or []), list(stmt(*values))
     finally:
-        conn.close()
+        if not conn.closed:
+            conn.close()
+
+
+class _SnapshotSettings(Settings):
+    def __setitem__(self, key, value):
+        # 某些服务端会覆盖启动参数。禁止驱动通过 set_config 修改会话。
+        raise PermissionError("只读快照不执行会话设置 SQL")
+
+
+def snapshot_target(cfg, table, environment):
+    return {"database": cfg.get("database") or None, "table": table, "environment": environment}
+
+
+def snapshot_table(cfg, table):
+    schema = cfg.get("schema")
+    if isinstance(schema, str) and re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", schema):
+        return f"{schema}.{table}"
+    return None
+
+
+def snapshot_result(rows, limit):
+    return {"checked_at": datetime.now(timezone.utc).isoformat(),
+            "matched": len(rows), "truncated": len(rows) > limit}
+
+
+def snapshot_failure(error):
+    if isinstance(error, SnapshotScopeChanged):
+        return {"status": "not_run", "error": "查询条件或数据源已变化，请重新关联证据确认范围。"}
+    if isinstance(error, SnapshotConfigurationError):
+        return {"status": "not_configured", "error": "目标业务库的只读连接或凭据未配置完整。"}
+    code = getattr(error, "code", None)
+    if code in {"28P01", "28000"}:
+        return {"status": "error", "error": "目标库拒绝只读账号登录，请核对后端运行环境中的凭据。"}
+    if code == "42501":
+        return {"status": "denied", "error": "数据库账号无权读取目标表或字段。"}
+    if code in {"42P01", "42703", "3F000"}:
+        return {"status": "error", "error": "当前数据库找不到查询所需的 schema、表或字段。"}
+    if code == "57014":
+        return {"status": "error", "error": "只读查询超时，未取得结果。"}
+    if isinstance(error, (ConnectionError, TimeoutError)) or (isinstance(code, str) and code.startswith("08")):
+        return {"status": "error", "error": "后端进程无法连接目标数据库，请核对数据库服务和网络。"}
+    return {"status": "error", "error": "只读查询失败，请核对目标连接、表和字段配置。"}

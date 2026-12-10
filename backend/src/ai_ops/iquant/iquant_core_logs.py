@@ -19,6 +19,7 @@ _EVENT_KEYS = ("env", "service", "time", "pid", "thread", "trace", "span", "path
 _CLOCK = "%Y-%m-%d %H:%M:%S.%f %z"
 _SAFE_TRACE = re.compile(r"[\w-]{1,96}", re.ASCII)
 _GATEWAY_ACCESS = re.compile(r'"(?:GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS) ([^\s"]+) HTTP/[\d.]+"\s+(\d{3})\b')
+_LOGGER_SITE = re.compile(r"^[\w.$]+ \d+\s*:")
 
 
 @dataclass
@@ -139,3 +140,25 @@ def linked_requests(config, anchor, accepted_services=CORE_SERVICES):
                 if key not in results or abs(row.time - anchor.time) < abs(results[key][0].time - anchor.time):
                     results[key] = row, path, status
     return sorted(results.values(), key=lambda item: item[0].time)[:8]
+
+
+def related_history(config, anchor):
+    """仅返回同日志位置的近期候选，不把它们当作同一故障或已确认根因。"""
+    site = _LOGGER_SITE.match(anchor["message"])
+    if not anchor["env"] or not site:
+        return []
+    matches = {}
+    for file in archived_files(config, anchor["service"], site[0]):
+        for row in file.entries(anchor["service"]):
+            if row["env"] != anchor["env"] or not anchor.time - timedelta(days=7) <= row.time < anchor.time:
+                continue
+            if row["level"] != anchor["level"] or not row["message"].startswith(site[0]):
+                continue
+            if anchor["path"] and row["path"] != anchor["path"]:
+                continue
+            key = row["trace"] or row.signature
+            if key and (not anchor["trace"] or key != anchor["trace"]):
+                if key not in matches or matches[key].time < row.time:
+                    matches[key] = row
+    ordered = sorted(matches.values(), key=lambda row: row.time, reverse=True)[:5]
+    return [{"time": row["time"], "source": row.source} for row in ordered]
