@@ -9,6 +9,7 @@ config/iquant_log.yaml
 config/iquant_probe.yaml
 config/iquant_preopen.yaml
 config/iquant_bis_db.yaml
+config/iquant_core_db.yaml
 config/iquant_risk_db.yaml
 config/store.yaml
 config/schedule.yaml
@@ -46,6 +47,8 @@ venv/
 # ===== Python：构建与分发（uv.lock 必须提交，不要忽略）=====
 /build/
 /dist/
+/backend/dist/
+/backend/build/
 *.egg-info/
 .eggs/
 

@@ -31,7 +31,7 @@ class IquantClient:
     """iQuant 固收量化平台客户端：明文鉴权 + 分页查询。"""
 
     def __init__(self, base_url, username, password,
-                 client_id="testjwtclientid", client_secret="XY7kmzoNzl100",
+                 client_id="testjwtclientid", client_secret="",
                  timeout=10):
         if not base_url:
             raise IquantError("缺少 iQuant base_url")

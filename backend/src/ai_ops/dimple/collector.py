@@ -329,7 +329,7 @@ _DEFAULTS = {
     "username": "",
     "password": "",
     "client_id": "testjwtclientid",
-    "client_secret": "XY7kmzoNzl100",
+    "client_secret": "",
     "timeout": 10,
     "interval_minutes": 5,
     "page_size": 50,
@@ -526,7 +526,7 @@ def build_client(cfg):
         username=cfg["username"],
         password=cfg["password"],
         client_id=cfg.get("client_id") or "testjwtclientid",
-        client_secret=cfg.get("client_secret") or "XY7kmzoNzl100",
+        client_secret=cfg.get("client_secret") or "",
         timeout=cfg.get("timeout", 10))
 
 

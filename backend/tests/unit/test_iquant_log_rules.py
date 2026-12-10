@@ -2,8 +2,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from ai_ops.engine import bis_evidence, db
+from ai_ops.engine import db
 from ai_ops.engine.rule_engine import Engine
+from ai_ops.iquant import bis_evidence
 from ai_ops.iquant.log_collector import build_record
 from ai_ops.iquant.log_parser import parse_log_text
 from ai_ops.pipeline import rule_confidence
