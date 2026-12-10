@@ -83,10 +83,11 @@ uv sync --extra api          # API 服务（fastapi/uvicorn/pydantic）
   - `config/db.yaml`：GaussDB 只读连接；可用 `AIOPS_DB_USER/PASSWORD/HOST/PORT/DATABASE` 环境变量覆盖；
   - `config/llm.yaml`：由 `llm.yaml.example` 复制，填 `base_url/api_key/model`；
     `allow_escalation` 控制 HTTP 是否允许 LLM 升级（默认 false，可用 `AIOPS_LLM_ALLOW_ESCALATION` 覆盖）；
-    未配置 LLM 时自动降级为纯规则；其余字段支持 `AIOPS_LLM_*` 覆盖；
+    未配置 LLM 时自动降级为纯规则；程序保留 `AIOPS_LLM_*` 字段级覆盖能力，
+    但 Docker Compose 默认不注入这些变量，容器内以 `config/llm.yaml` 为准；
   - `config/kb.yaml`：由 `kb.yaml.example` 复制，指向 Dimple 知识快照根目录。
 - **多环境（dev/test/prod）**：同一代码，靠环境变量/配置挂载切换——本地开发用 `config/*.yaml` +
-  `AIOPS_*` 覆盖；容器部署用 `.env` 注入（见 docker-compose.yml）。
+  可选 `AIOPS_*` 覆盖；容器部署的数据库等密钥用 `.env` 注入，LLM 配置随 `config/llm.yaml` 挂载。
 - 规则热覆盖：设置 `AIOPS_RULES_DIR` 指向外挂目录（runbook 同名整体覆盖、
   errors.yaml 按 id 合并、noise 去重追加），详见 `docs/adr/0001-单包src布局与目录约定.md`。
 

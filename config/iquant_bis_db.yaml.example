@@ -1,8 +1,0 @@
-# 手工诊断的 BIS 业务库取证。使用独立的授权只读账号，默认不连接。
-# 可通过 AIOPS_IQUANT_BIS_DB_* 注入连接信息和凭证。
-enabled: false
-host: ""
-port: 15400
-database: ""
-user: ""
-password: ""
