@@ -43,7 +43,7 @@ POOL_VALIDATION = re.compile(
 )
 _TRADER_ARGS = re.compile(
     r"com\.kingstar\.ceres\.bis\.facade\.impl\.CfetsTraderRelationFacadeImpl \d+"
-    r" :enter queryTraderAndOperator:查询operatorId=(.*?),traderId=(.*?)映射的本方交易员机构信息$"
+    r" : enter queryTraderAndOperator:查询operatorId=(.*?),traderId=(.*?)映射的本方交易员机构信息$"
 )
 _STEP_RECORD = r"InitTaskEntity\(id=(\d+), opDate=(\d{8}), categoryCode=(\d+), taskId=(\d+), stepId=(\d+), "
 _WORKER_STEP = re.compile(
@@ -92,6 +92,13 @@ def is_bis_missing_parameter_event(text):
     return bool(header and header["service"] == "bis" and _MISSING_SERVLET_PARAMETER.search(event))
 
 
+def is_structured_event(text):
+    """Match the full iQuant log header without assuming every exception is an iQuant event."""
+    return any(row["pid"] and (
+        row["level"] == "ERROR" or (row["level"] == "WARN" and POOL_VALIDATION.match(row["message"]))
+    ) for row in HEADER.finditer(text))
+
+
 def finding(rule, runbook, params, event_text, header, evidence):
     """把日志所见与待核对项放入独立契约，供工作台和文本报告使用。"""
     config = runbook.get("finding") or {}
@@ -134,6 +141,7 @@ def finding(rule, runbook, params, event_text, header, evidence):
         "fields": [{"label": label, "value": value} for label, value in (fields | logged_fields).items()],
         "pending": pending,
         "recovery": config.get("recovery", []),
+        **({"source_refs": config["source_refs"]} if config.get("source_refs") else {}),
     }
 
 
@@ -232,9 +240,8 @@ def _trader_evidence(error, headers):
 
 def _rdi_evidence(error, headers):
     # 工作线程先查步骤记录。协调线程以同一记录 ID 推送步骤结果，再请求写入父任务状态。
-    for row in reversed(headers):
-        if (row.start() >= error.start() or row["thread"] != error["thread"]
-                or row["time"] > error["time"]):
+    for row in headers:
+        if (row["thread"] != error["thread"] or row["time"] > error["time"]):
             continue
         if _WORKER_START.match(row["message"]):
             return []
@@ -247,7 +254,7 @@ def _rdi_evidence(error, headers):
     rows = [["业务日期", day], ["categoryCode", category], ["taskId", task],
             ["stepId", step], ["步骤记录 ID", record_id], ["工作线程原文", row.group(0)]]
     for row in headers:
-        if row.start() <= error.start() or row["time"] < error["time"]:
+        if row["time"] < error["time"]:
             continue
         result = _STEP_RESULT.match(row["message"])
         if result and result.groups()[:5] == worker.groups():
@@ -257,8 +264,7 @@ def _rdi_evidence(error, headers):
     else:
         return rows
     for update in headers:
-        if (update.start() <= row.start() or update["thread"] != row["thread"]
-                or update["time"] < row["time"]):
+        if (update["thread"] != row["thread"] or update["time"] < row["time"]):
             continue
         if update["message"].endswith(" :Rdi 导入执行结束"):
             break

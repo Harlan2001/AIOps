@@ -22,6 +22,9 @@ export interface EvidenceRow {
     message?: string
     rows?: unknown[][]
     cols?: string[]
+    query?: ReadonlySql
+    target?: DatabaseSnapshot['target']
+    checked_at?: string
   }
 }
 
@@ -35,11 +38,20 @@ export interface SqlError {
   error?: string
 }
 
+export interface PendingVerifyMeta {
+  verifiable: boolean
+  action?: string
+  description?: string
+  reason?: string
+}
+
 export interface TechnicalFinding {
   status: 'observed' | 'partial'
   fields: Array<{ label: string; value: string }>
   pending: string[]
+  pending_verify?: PendingVerifyMeta[]
   recovery: string[]
+  source_refs?: string[]
 }
 
 export interface CallAnalysis {
@@ -47,6 +59,7 @@ export interface CallAnalysis {
   account: string | null
   impact?: string
   calls: Array<{ service: string; request: string; time: string; source: string; detail: string }>
+  timeline?: Array<CallAnalysis['calls'][number] & { phase: string }>
   findings: Array<{ status: 'observed' | 'inferred' | 'pending'; title: string; detail: string; source: string }>
   actions: Array<{ title: string; detail: string }>
 }
@@ -62,10 +75,26 @@ interface RiskResultSnapshot {
 export interface ReadonlySql {
   sql: string
   missing: string[]
+  template?: string
+  parameters?: Array<{ name: string; value: string | number }>
+}
+
+export interface InvestigationScope {
+  summary: string
+  blockers: string[]
+}
+
+interface ParameterEvidence {
+  label: string
+  state: 'unknown' | 'null' | 'empty' | 'value' | 'missing' | 'ambiguous'
+  value: string | null
+  source: string
 }
 
 export interface InvestigationRun {
   trace: string
+  call_id?: string | null
+  timeline?: Array<CallAnalysis['calls'][number] & { phase: string }>
   risk_response_source?: string | null
   cause: {
     status: 'localized' | 'partial' | 'pending'
@@ -74,25 +103,29 @@ export interface InvestigationRun {
     team: string
   }
   handoff: string
-  steps: Array<{ title: string; status: 'ok' | 'not_run' | 'error'; detail: string }>
-  risk_lookup?: {
-    status: 'ok' | 'not_run' | 'error'
-    detail: string
+  steps: Array<{ title: string; status: string; detail: string }>
+  risk_lookup?: DatabaseSnapshot & {
     sql: string
+    counts?: { requested: number; matched: number; empty: number; not_found: number }
+    empty_result_ids?: string[]
   } | null
-  institution_lookup?: { detail: string; query: ReadonlySql } | null
+  risk_query_template?: ReadonlySql | null
+  institution_lookup?: DatabaseSnapshot | null
   retest_query?: { page: number; page_size: number; filters: Record<string, string>; source: string } | null
   candidates: Array<{ result_id: string; order_id: string; trade_id?: string }>
   snapshot: RiskResultSnapshot[]
   confirmed_snapshot?: RiskResultSnapshot | null
   record?: { result_id: string; order_id: string; trade_id?: string; source: string } | null
   caller?: string | null
-  parameter_evidence?: Array<{
-    label: string
-    state: 'unknown' | 'null' | 'empty' | 'value' | 'missing' | 'ambiguous'
-    value: string | null
-    source: string
-  }>
+  parameter_evidence?: ParameterEvidence[]
+  historical_value?: ParameterEvidence | null
+  field_comparison?: string | null
+  snapshot_diagnosis?: {
+    summary: string
+    condition?: string
+    first_candidate?: { result_id: string; order_id: string; trade_id?: string }
+  } | null
+  scope?: InvestigationScope | null
   institution?: {
     inst_id: string
     order_source: string
@@ -129,15 +162,60 @@ export interface CoreInvestigationRun {
   evidence: Array<{ label: string; source: string; time: string; detail: string }>
   pending: string[]
   recovery: string[]
-  snapshot?: {
-    status: string
-    message?: string
-    error?: string
-    cols?: string[]
-    rows?: unknown[][]
-    query?: ReadonlySql
-  } | null
+  history?: Array<{ time: string; source: string }>
+  scope?: InvestigationScope | null
+  snapshot?: DatabaseSnapshot | null
   handoff: string
+}
+
+export interface WorkflowStep {
+  id: string
+  title: string
+  state: 'completed' | 'ready' | 'blocked' | 'failed'
+  detail: string
+  source?: string | null
+  kind?: 'log' | 'sql' | 'decision'
+  depends_on?: string[]
+  can_query?: boolean
+  snapshot?: DatabaseSnapshot
+  inputs?: Array<{ label: string; value: string }>
+  timeline?: Array<CallAnalysis['calls'][number] & { phase: string }>
+  logs?: CoreInvestigationRun['evidence']
+  fields?: ParameterEvidence[]
+  candidates?: InvestigationRun['candidates']
+  attempts?: Array<{ number: number; at: string; state: WorkflowStep['state']; detail: string; snapshot: Partial<DatabaseSnapshot> }>
+}
+
+interface WorkflowPlan {
+  key: string
+  title: string
+  rule_id: string
+  can_query: boolean
+  run_id: string
+  version: string
+  revision: number
+  inspected_at: string
+  steps: WorkflowStep[]
+}
+
+export type InvestigationWorkflowResult = WorkflowPlan & (
+  | { kind: 'bis'; evidence: InvestigationRun }
+  | { kind: 'core'; evidence: CoreInvestigationRun }
+)
+
+export interface DatabaseSnapshot {
+  status: string
+  title?: string
+  message?: string
+  error?: string
+  detail?: string
+  cols?: string[]
+  rows?: unknown[][]
+  query?: ReadonlySql
+  target?: { database: string | null; table: string; environment: string | null }
+  checked_at?: string
+  matched?: number
+  truncated?: boolean
 }
 
 export interface KbCard {

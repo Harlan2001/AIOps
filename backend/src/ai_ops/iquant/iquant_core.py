@@ -5,13 +5,14 @@ from urllib.parse import urlsplit
 from yaml import YAMLError
 
 from ai_ops.config import load_config
-from ai_ops.iquant import bis_evidence, iquant_core_db, iquant_log
+from ai_ops.iquant import bis_evidence, clear_curve_evidence, iquant_core_db, iquant_log
 from ai_ops.iquant.iquant_core_logs import (
     CORE_SERVICES,
     archived_files,
     find_anchor,
     linked_requests,
     local_window,
+    related_history,
 )
 
 _PREFIX = "iquant_log_"
@@ -24,9 +25,6 @@ _CHAIN = {"null_pointer", "query_expected_record_missing", "db_not_null_constrai
           "mybatis_select_one_multiple_rows", "downstream_lb", "encrypt_config", "service_exception",
           "business_exception", "app_exception", "kexception", "db_data_mismatch", "outbound_user_context_missing",
           "bis_missing_request_parameter"}
-_KNOWN = _SOCKET | _CLEAR | _BIS | _RDI | _MQ | _CHAIN | {
-    "tomcat_socket_accept_failed", "swap_xxl_registry_timeout", "pool_validation_failed",
-}
 _SOCKET_TARGET = re.compile(
     r"KsSocketClient \d+ :begin connect tcp server,config:KsSocketClientConfig"
     r"\{name='([\w-]+)', host='([\w.:-]+)', port=(\d+),"
@@ -57,8 +55,8 @@ _KEEP_FIELDS = {"失败债券", "债券代码", "文件路径", "目标表", "�
 
 
 def supports(rule_id, header):
-    return bool(header and header.groupdict().get("pid") and header["service"] in CORE_SERVICES
-                and rule_id.removeprefix(_PREFIX) in _KNOWN)
+    return bool(header and header.groupdict().get("pid") and rule_id.startswith(_PREFIX)
+                and rule_id != "iquant_log_unclassified")
 
 
 def _log_config():
@@ -81,7 +79,7 @@ def recover_short_event(text, event_text, header):
 
 
 class Investigation:
-    def __init__(self, anchor, diagnostic):
+    def __init__(self, anchor, diagnostic, query_database):
         self.anchor = anchor
         self.status = "partial"
         self.title = diagnostic["type"]["title"]
@@ -94,6 +92,8 @@ class Investigation:
         self.pending = finding.get("pending", [])
         self.action = next(iter(diagnostic.get("action", [])), "按原请求或任务标识核对同次业务处理结果。")
         self.snapshot = None
+        self.scope = None
+        self.query_database = query_database
         self.point("故障日志", anchor)
         for field in finding.get("fields", []):
             if field["label"] in _KEEP_FIELDS:
@@ -106,9 +106,9 @@ class Investigation:
     def point(self, label, row, detail=""):
         self.points.append({"label": label, "time": row["time"], "source": row.source, "detail": detail})
 
-    def output(self):
+    def output(self, history):
         row = self.anchor
-        service = CORE_SERVICES[row["service"]]
+        service = CORE_SERVICES.get(row["service"], row["service"])
         trace = row["trace"] or ""
         facts = [{"label": key, "value": value} for key, value in self.facts.items()]
         lines = [f"{service} 技术故障取证单", f"故障 {self.title}", f"环境 {row['env'] or '待查'}",
@@ -119,11 +119,15 @@ class Investigation:
                      + (f" · {item['detail']}" if item["detail"] else "") for item in self.points)
         if self.snapshot:
             lines.append(f"当前库查询 {self.snapshot.get('message') or self.snapshot.get('error')}")
+        if history:
+            lines.extend(["", "历史相似日志（同环境、同服务、同日志位置）"])
+            lines.extend(f"- {item['time']} · {item['source']}" for item in history)
         lines.extend(f"待取证 {item}" for item in self.pending)
         lines.extend(f"恢复验证 {item}" for item in self.recovery)
         return {"title": self.title, "detail": self.detail, "status": self.status, "service": service,
                 "team": self.team, "action": self.action, "facts": facts, "evidence": self.points,
-                "pending": self.pending, "recovery": self.recovery, "snapshot": self.snapshot,
+                "pending": self.pending, "recovery": self.recovery, "snapshot": self.snapshot, "history": history,
+                "scope": self.scope,
                 "handoff": "\n".join(lines)}
 
 
@@ -155,7 +159,7 @@ def _socket(report, window):
     report.recovery = ["恢复后从原客户端确认连接建立、心跳通过并恢复实际消息接收。"]
 
 
-def _clear(report, window, rule):
+def _clear(report, window, rule, config):
     anchor = report.anchor
     preceding = [row for row in window if row.header.start() < anchor.header.start()]
     if rule == "clear_curve_missing":
@@ -167,7 +171,10 @@ def _clear(report, window, rule):
         if day and bond and day[0].header.start() < bond[0].header.start():
             report.fact("计算日期", day[1][1])
             report.point("日指标任务日期", day[0], day[1][1])
-        report.snapshot = iquant_core_db.snapshot(anchor, report.facts.get("债券代码"), report.facts.get("计算日期"))
+        report.snapshot = iquant_core_db.snapshot(
+            anchor, report.facts.get("债券代码"), report.facts.get("计算日期"),
+            query_database=report.query_database,
+        )
         if bond and "曲线不存在" in anchor.body:
             report.status = "observed"
             report.detail = f"日度指标计算在债券 {bond[1][1]} 调用 kslib 时返回曲线不存在。"
@@ -181,7 +188,18 @@ def _clear(report, window, rule):
                     report.point("同任务随后记录单券计算成功", row, success[1])
                     break
         report.action = "按计算日期和债券代码查实际曲线配置、曲线标识及当天构建结果。"
-        report.pending = ["具体曲线标识、构建状态和指标落库需要曲线服务或同日任务记录。"]
+        keys = [report.facts.get("债券代码"), report.facts.get("计算日期")]
+        curve = clear_curve_evidence.inspect(config.get("clear_curve_evidence_file"), anchor, *keys)
+        report.points.extend(curve["points"])
+        report.fact("当次曲线标识", curve.get("curve_id"))
+        report.pending = []
+        if not curve.get("build_state"):
+            report.pending.append(curve["summary"])
+        elif curve["build_state"] == "available":
+            report.pending.append("归档已记录发布可用，请核对计算实例实际读取的部署版本和曲线加载状态。")
+        scope_summary = (f"已定位到计算日 {keys[1]} 的债券 {keys[0]}。"
+                         if all(keys) else "已定位 CLEAR 计算异常，尚未同时取得计算日和债券代码。")
+        report.scope = {"summary": scope_summary + curve["summary"], "blockers": report.pending.copy()}
         report.recovery = ["从原计算入口复核同日同券的指标是否产出，再核对批次处理结果。"]
     else:
         if bond := _MATURITY_BOND.search(anchor["message"]):
@@ -232,9 +250,9 @@ def _mq(report, anchor, rule):
             report.fact("服务处理日期", day)
             report.point("同一消费者的行情主记录", master, bond)
             report.action = "核对当前匹配行及报错时的查询快照，确认原行情明细是否保存后再决定补算。"
-            report.snapshot = iquant_core_db.snapshot(anchor, bond, day)
+            report.snapshot = iquant_core_db.snapshot(anchor, bond, day, query_database=report.query_database)
         else:
-            report.snapshot = iquant_core_db.snapshot(anchor, None, None)
+            report.snapshot = iquant_core_db.snapshot(anchor, None, None, query_database=report.query_database)
     elif rule == "mq_producer_fail":
         report.detail = "指标消息记录最终发送失败，送达和下游消费待查。"
         report.action = "按消息标识核对发送、ACK 与下游消费证据，再决定是否按幂等流程补做。"
@@ -406,7 +424,10 @@ def _bis(report, config, rule, rule_id):
             else:
                 report.fact(label, value)
     if rule == "bis_trader_relation_multiple_rows" or lookup_rule == _BIS_FILE_RULE:
-        snapshot = bis_evidence.check(lookup_rule, related)
+        snapshot = bis_evidence.check(
+            lookup_rule, related if origin.file.name != "提交文本" else [],
+            environment=origin["env"], query_database=report.query_database,
+        )
         report.snapshot = snapshot[0]["r"] if snapshot else None
     if rule == "bis_trader_relation_multiple_rows":
         params = related[0].get("query_keys") if related else None
@@ -462,7 +483,7 @@ def _market_links(report, config):
                 break
 
 
-def run(text, diagnostic):
+def run(text, diagnostic, *, query_database=True):
     rule_id = (diagnostic.get("type") or {}).get("id", "")
     _, header, _ = iquant_log.split_event(text)
     if not supports(rule_id, header):
@@ -470,12 +491,12 @@ def run(text, diagnostic):
     config = _log_config()
     if not (anchor := find_anchor(text, header, config)):
         return None
-    report = Investigation(anchor, diagnostic)
+    report = Investigation(anchor, diagnostic, query_database)
     rule = rule_id.removeprefix(_PREFIX)
     if rule in _SOCKET:
         _socket(report, list(local_window(anchor, 10)))
     elif rule in _CLEAR:
-        _clear(report, list(local_window(anchor, 300)), rule)
+        _clear(report, list(local_window(anchor, 300)), rule, config)
     elif rule in _MQ:
         _mq(report, anchor, rule)
     elif rule in _BIS:
@@ -496,4 +517,4 @@ def run(text, diagnostic):
         report.point(f"同链路 {CORE_SERVICES[row['service']]}", row, f"{path} · HTTP {status}" if status else path)
     if anchor["service"] in _MARKET_SERVICES and rule != "pool_validation_failed":
         _market_links(report, config)
-    return report.output()
+    return report.output(related_history(config, anchor))

@@ -252,7 +252,8 @@ class Engine:
         failures = []
         sql_errors = []
         missing_params = []
-        for step in rb["steps"]:
+        manual_log_evidence = from_iquant_log and (record.get("defer_business_snapshot") or not check_bis_snapshot)
+        for step in [] if manual_log_evidence else rb["steps"]:
             r = self._run_sql(step["sql"], params)
             ev = {"id": step["id"], "title": step.get("title"), "kind": step["type"],
                   "primary": bool(step.get("primary")), "r": r}
@@ -301,8 +302,10 @@ class Engine:
                 res["evidence"].extend(self._log_evidence(rb, params, evidence_header))
                 related = iquant_log.related_evidence(tcfg["id"], header, headers)
                 res["evidence"].extend(related)
-                if check_bis_snapshot:
-                    res["evidence"].extend(bis_evidence.check(tcfg["id"], related))
+                if check_bis_snapshot and not record.get("defer_business_snapshot"):
+                    res["evidence"].extend(bis_evidence.check(
+                        tcfg["id"], related, environment=header.groupdict().get("env") if header else None,
+                    ))
                 for item in related:
                     item.pop("query_keys", None)
         else:

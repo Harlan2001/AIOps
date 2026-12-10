@@ -20,7 +20,7 @@ from pydantic import BaseModel
 from ai_ops import reporting
 from ai_ops.engine.db import DatabaseUnavailable
 from ai_ops.engine.error_records import RecordKeyError
-from ai_ops.iquant import bis_call_investigation, iquant_core, iquant_log
+from ai_ops.iquant import bis_call_investigation, iquant_core, iquant_log, workflow
 from ai_ops.iquant.preopen import store as preopen_store
 from ai_ops.iquant.probe import store as probe_store
 from ai_ops.scheduler import runner as scheduler_runner
@@ -60,7 +60,17 @@ class BatchDiagnoseRequest(BaseModel):
 
 
 class LogInvestigationRequest(BaseModel):
+    model_config = {"extra": "forbid"}
     text: str
+    database_action: Literal["risk", "institution", "service", "all"] | None = None
+
+
+class WorkflowRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    text: str
+    action: Literal["inspect", "query"] = "inspect"
+    run_id: str | None = None
+    step_id: str | None = None
 
 
 # ---------- 响应契约（对齐 contract.DiagnosisResult） ----------
@@ -144,11 +154,14 @@ _IQUANT_ERROR_HEADER = re.compile(
 )
 
 
-def _text_record(req: DiagnoseRequest) -> dict:
+def _text_record(req: DiagnoseRequest, *, detect_iquant=False) -> dict:
     rec = {"text": req.text or "", "ldate": req.ldate,
            "errcode": req.errcode, "lsection": req.lsection}
     source = req.text_source
-    if not source and iquant_log.is_bis_missing_parameter_event(rec["text"]):
+    if not source and (
+        (detect_iquant and iquant_log.is_structured_event(rec["text"]))
+        or iquant_log.is_bis_missing_parameter_event(rec["text"])
+    ):
         source = "iquant_log"
     if source:
         if len(_IQUANT_ERROR_HEADER.findall(rec["text"])) > 1:
@@ -267,7 +280,9 @@ def diagnose(req: DiagnoseRequest, request: Request):
         if rec is None:
             raise HTTPException(404, "记录不存在：%s %s" % (req.record.source, key))
     else:
-        rec = _text_record(req)
+        rec = _text_record(req, detect_iquant=True)
+        if rec.get("source") == "iquant_log":
+            rec["defer_business_snapshot"] = True
 
     if not (rec.get("text") or "").strip():
         raise HTTPException(422, "text 为空：请提供报错文本或有效的取数主键")
@@ -285,20 +300,40 @@ def diagnose(req: DiagnoseRequest, request: Request):
 
 @app.post("/v1/diagnose/bis-missing-parameter/investigate")
 def investigate_bis_missing_parameter(req: LogInvestigationRequest, request: Request):
+    if req.database_action == "service":
+        raise HTTPException(422, "此诊断仅支持风控结果或 BIS 机构记录查询。")
     record = _text_record(DiagnoseRequest(text=req.text, text_source="iquant_log"))
-    rule_result = get_service(request).eng.diagnose(record)
+    rule_result = get_service(request).eng.diagnose(record, check_bis_snapshot=False)
     if not (analysis := rule_result.get("call_analysis")):
         raise HTTPException(422, "请提供包含请求路径和链路标识的 BIS 机构查询缺参日志。")
-    return bis_call_investigation.run(analysis)
+    return bis_call_investigation.run(analysis, database_action=req.database_action)
+
+
+@app.post("/v1/diagnose/workflow")
+def investigate_workflow(req: WorkflowRequest, request: Request):
+    record = _text_record(DiagnoseRequest(text=req.text, text_source="iquant_log"))
+    diagnostic = get_service(request).eng.diagnose(record, check_bis_snapshot=False)
+    try:
+        if req.action == "inspect":
+            return workflow.inspect_case(record["text"], diagnostic)
+        if not req.run_id or not req.step_id:
+            raise HTTPException(422, "请先关联证据，再执行本次报告中的具体查询步骤。")
+        return workflow.query_step(record["text"], diagnostic, req.run_id, req.step_id)
+    except workflow.WorkflowChanged as error:
+        raise HTTPException(409, str(error)) from error
+    except workflow.WorkflowUnavailable as error:
+        raise HTTPException(422, str(error)) from error
 
 
 @app.post("/v1/diagnose/iquant/investigate")
 def investigate_iquant(req: LogInvestigationRequest, request: Request):
+    if req.database_action not in (None, "service"):
+        raise HTTPException(422, "此诊断仅支持匹配的服务库查询。")
     record = _text_record(DiagnoseRequest(text=req.text, text_source="iquant_log"))
     # 此处先识别规则，业务库查询由专项取证执行。
     result = get_service(request).eng.diagnose(record, check_bis_snapshot=False)
     if result.get("core_investigation"):
-        if investigation := iquant_core.run(record["text"], result):
+        if investigation := iquant_core.run(record["text"], result, query_database=req.database_action == "service"):
             return investigation
     raise HTTPException(422, "请提供受支持的 iQuant 核心服务报错，保留完整日志首行。")
 

@@ -12,6 +12,7 @@ import os
 import yaml
 
 from . import paths
+from .windows_secrets import read_dpapi_secret
 
 _ENV_PREFIX = {
     "db": "AIOPS_DB_",
@@ -65,7 +66,8 @@ _OVERRIDES = {
                    "archive_file": "ARCHIVE_FILE", "risk_archive_file": "RISK_ARCHIVE_FILE",
                    "gateway_archive_file": "GATEWAY_ARCHIVE_FILE", "bis_live_file": "BIS_LIVE_FILE",
                    "risk_live_file": "RISK_LIVE_FILE", "gateway_live_file": "GATEWAY_LIVE_FILE",
-                   "parameter_evidence_file": "PARAMETER_EVIDENCE_FILE"},
+                   "parameter_evidence_file": "PARAMETER_EVIDENCE_FILE",
+                   "clear_curve_evidence_file": "CLEAR_CURVE_EVIDENCE_FILE"},
     # 主动探测：targets/ready_markers 等列表与结构走 YAML，口令走环境变量。
     "iquant_probe": {"enabled": "ENABLED", "interval_minutes": "INTERVAL_MINUTES",
                      "timeout": "TIMEOUT", "init_window_seconds": "INIT_WINDOW_SECONDS",
@@ -76,9 +78,10 @@ _OVERRIDES = {
                        "init_window_seconds": "INIT_WINDOW_SECONDS",
                        "timeout": "TIMEOUT"},
     "iquant_bis_db": {"enabled": "ENABLED", "user": "USER", "password": "PASSWORD",
-                      "host": "HOST", "port": "PORT", "database": "DATABASE"},
+                      "host": "HOST", "port": "PORT", "database": "DATABASE",
+                      "environment": "ENVIRONMENT", "schema": "SCHEMA"},
     "iquant_risk_db": {"enabled": "ENABLED", "user": "USER", "password": "PASSWORD",
-                       "host": "HOST", "port": "PORT", "database": "DATABASE"},
+                       "host": "HOST", "port": "PORT", "database": "DATABASE", "environment": "ENVIRONMENT"},
     "iquant_core_db": {},
 }
 
@@ -125,4 +128,10 @@ def load_config(name, *, required=False):
             "缺少配置 %s；请复制模板：%s -> %s（或用 %s* 环境变量注入）"
             % (paths.config_file(name), example.name,
                paths.config_file(name).name, prefix))
+    if (name == "iquant_risk_db" and cfg.get("enabled") is True
+            and not cfg.get("password") and cfg.get("password_dpapi_file")):
+        try:
+            cfg["password"] = read_dpapi_secret(cfg["password_dpapi_file"])
+        except (OSError, ValueError, TypeError):
+            cfg["password"] = ""
     return cfg
