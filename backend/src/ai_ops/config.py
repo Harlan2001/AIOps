@@ -70,11 +70,10 @@ _OVERRIDES = {
     "iquant_probe": {"enabled": "ENABLED", "interval_minutes": "INTERVAL_MINUTES",
                      "timeout": "TIMEOUT", "init_window_seconds": "INIT_WINDOW_SECONDS",
                      "log_tail_bytes": "LOG_TAIL_BYTES"},
-    # 开盘前检查：targets/正则等结构走 YAML，口令走环境变量，check_time 为字符串。
+    # 开盘前检查：targets/critical_components/required_tasks 走 YAML，check_time 为字符串。
     "iquant_preopen": {"enabled": "ENABLED", "check_time": "CHECK_TIME",
                        "http_timeout_seconds": "HTTP_TIMEOUT_SECONDS",
-                       "init_window_seconds": "INIT_WINDOW_SECONDS",
-                       "timeout": "TIMEOUT"},
+                       "session_log_window_minutes": "SESSION_LOG_WINDOW_MINUTES"},
     "iquant_bis_db": {"enabled": "ENABLED", "user": "USER", "password": "PASSWORD",
                       "host": "HOST", "port": "PORT", "database": "DATABASE"},
     "iquant_risk_db": {"enabled": "ENABLED", "user": "USER", "password": "PASSWORD",
@@ -86,7 +85,8 @@ _BOOL = {"enabled", "execute_kb_sql", "allow_escalation", "handle_closed"}
 _INT = {"timeout", "top", "port", "interval_minutes",
         "lookback_days", "batch_size", "page_size",
         "max_pages", "recent_keep", "max_bytes_per_run",
-        "init_window_seconds", "log_tail_bytes", "http_timeout_seconds"}
+        "init_window_seconds", "log_tail_bytes", "http_timeout_seconds",
+        "session_log_window_minutes"}
 
 
 def _coerce(key, value):

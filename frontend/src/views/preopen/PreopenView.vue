@@ -6,195 +6,202 @@ import { message } from 'ant-design-vue'
 import {
   getPreopenStatus,
   refreshPreopen,
-  type PreopenService,
+  type BlockerItem,
+  type DimensionResult,
   type PreopenSnapshot,
 } from '@/api/preopen'
 import PageHeader from '@/components/PageHeader.vue'
 
-interface Tone {
-  color: string
-  text: string
-}
-
-const HEALTH_MAP: Record<string, Tone> = {
-  up: { color: 'success', text: '正常' },
-  degraded: { color: 'warning', text: '降级' },
-  down: { color: 'error', text: '异常' },
-  unknown: { color: 'default', text: '未知' },
-}
-const INIT_MAP: Record<string, Tone> = {
-  stopped: { color: 'default', text: '未启动' },
-  initializing: { color: 'processing', text: '初始化中' },
-  ready: { color: 'success', text: '就绪' },
-  failed: { color: 'error', text: '失败' },
-  unknown: { color: 'default', text: '未知' },
-}
-const JOB_MAP: Record<string, Tone> = {
-  succeeded: { color: 'success', text: '成功' },
-  failed: { color: 'error', text: '失败' },
-  unknown: { color: 'default', text: '未知' },
-}
-const STATE_MAP: Record<string, Tone> = {
+/* ---- 映射 ---- */
+const STATE_MAP: Record<string, { color: string; text: string }> = {
   tradable: { color: 'success', text: '可以交易' },
+  degraded: { color: 'warning', text: '待确认（部分通道无法验证）' },
   not_ready: { color: 'error', text: '暂不可交易' },
   outside_hours: { color: 'default', text: '非交易时段' },
 }
 const SESSION_MAP: Record<string, string> = {
-  trading: '交易时段',
-  pre_open: '开盘前',
-  lunch_break: '午间休市',
-  closed: '已收盘',
-  holiday: '非交易日',
+  trading: '交易时段', pre_open: '开盘前', lunch_break: '午间休市',
+  closed: '已收盘', holiday: '非交易日',
+}
+const DIM_LABELS: Record<string, string> = {
+  bis_init: 'bis 基础信息就绪',
+  core_services: '核心服务就绪',
+  trade_channels: '交易通道连通',
+}
+const DIM_ICONS: Record<string, string> = {
+  bis_init: '①',
+  core_services: '②',
+  trade_channels: '③',
+}
+const TASK_MARK: Record<string, { color: string; text: string }> = {
+  '2': { color: 'success', text: '✓' },
+  '-1': { color: 'error', text: '✗' },
+  '0': { color: 'warning', text: '○' },
+  '1': { color: 'processing', text: '◐' },
+  missing: { color: 'default', text: '?' },
+}
+const CH_NET: Record<string, string> = {
+  reachable: '可达', unreachable: '不通', unknown: '?',
+}
+const CH_SESS: Record<string, { color: string; text: string }> = {
+  established: { color: 'success', text: '全部正常' },
+  degraded: { color: 'warning', text: '部分降级' },
+  disconnected: { color: 'error', text: '已断开' },
+  evidence_unavailable: { color: 'warning', text: '心跳不可用' },
+  error: { color: 'error', text: '错误' },
+  unknown: { color: 'default', text: '未知' },
 }
 
+/* ---- 状态 ---- */
 const snapshot = ref<PreopenSnapshot | null>(null)
 const loading = ref(false)
 const refreshing = ref(false)
 const errorMsg = ref('')
 
-const services = computed<PreopenService[]>(
-  () => snapshot.value?.services ?? [],
-)
 const hasData = computed(() => snapshot.value?.status === 'ok')
-const stateTone = computed<Tone>(
-  () => STATE_MAP[snapshot.value?.preopen_state ?? ''] ?? {
-    color: 'default', text: '未知',
-  },
+const stateTone = computed(() =>
+  STATE_MAP[snapshot.value?.preopen_state ?? ''] ?? { color: 'default', text: '未知' },
 )
-const sessionText = computed(
-  () => SESSION_MAP[snapshot.value?.calendar?.session ?? ''] ?? '—',
-)
+const sessionText = computed(() => SESSION_MAP[snapshot.value?.calendar?.session ?? ''] ?? '—')
+const dimensions = computed<Record<string, DimensionResult>>(() => snapshot.value?.dimensions ?? {})
+const dimKeys = computed(() => Object.keys(dimensions.value))
 
-function toneOf(map: Record<string, Tone>, value: string): Tone {
-  return map[value] ?? { color: 'default', text: value || '未知' }
+function block(dk: string): BlockerItem[] {
+  return (dimensions.value[dk]?.blockers ?? []) as BlockerItem[]
+}
+function dimTag(state: string) {
+  if (state === 'pass') return { color: 'success', text: '通过' }
+  if (state === 'fail') return { color: 'error', text: '未通过' }
+  return { color: 'default', text: '跳过' }
 }
 
+/* ---- 生命周期 ---- */
 async function load() {
-  loading.value = true
-  errorMsg.value = ''
-  try {
-    snapshot.value = await getPreopenStatus()
-  } catch (e) {
-    errorMsg.value = e instanceof Error ? e.message : String(e)
-  } finally {
-    loading.value = false
-  }
+  loading.value = true; errorMsg.value = ''
+  try { snapshot.value = await getPreopenStatus() }
+  catch (e) { errorMsg.value = e instanceof Error ? e.message : String(e) }
+  finally { loading.value = false }
 }
-
 async function manualRefresh() {
   refreshing.value = true
-  try {
-    snapshot.value = await refreshPreopen()
-    message.success('检查已完成')
-  } catch (e) {
-    message.error(e instanceof Error ? e.message : '检查失败')
-  } finally {
-    refreshing.value = false
-  }
+  try { snapshot.value = await refreshPreopen(); message.success('检查已完成') }
+  catch (e) { message.error(e instanceof Error ? e.message : '检查失败') }
+  finally { refreshing.value = false }
 }
-
 const POLL_INTERVAL = 30000
 let timer: ReturnType<typeof setInterval> | null = null
-onMounted(() => {
-  void load()
-  timer = setInterval(() => void load(), POLL_INTERVAL)
-})
-onBeforeUnmount(() => {
-  if (timer !== null) clearInterval(timer)
-})
+onMounted(() => { void load(); timer = setInterval(() => void load(), POLL_INTERVAL) })
+onBeforeUnmount(() => { if (timer !== null) clearInterval(timer) })
 </script>
 
 <template>
   <PageHeader
-    title="开盘前健康检查"
-    description="交易日开盘前自动判断 iQuant 能否交易；聚焦 bis / commons / front / risk，结合 actuator 健康与 xxl-job 初始化结果，也可手动立即检查。"
+    title="开盘前交易就绪检查"
+    description="交易日开盘前自动检查 bis 基础信息、盘前文件导入、核心服务与交易通道，判定能否交易。"
   >
     <template #extra>
-      <a-button
-        type="primary"
-        :loading="refreshing"
-        @click="manualRefresh"
-      >
-        <template #icon><ReloadOutlined /></template>
-        立即检查
+      <a-button type="primary" :loading="refreshing" @click="manualRefresh">
+        <template #icon><ReloadOutlined /></template> 立即检查
       </a-button>
     </template>
   </PageHeader>
 
-  <a-alert
-    v-if="errorMsg"
-    type="error"
-    show-icon
-    :message="errorMsg"
-    style="margin-bottom: 16px"
-  />
-
-  <a-empty
-    v-if="!loading && !errorMsg && !hasData"
-    :description="snapshot?.message || '尚未完成首次检查'"
-    style="padding: 60px 0"
-  />
+  <a-alert v-if="errorMsg" type="error" show-icon :message="errorMsg" style="margin-bottom:16px" />
+  <a-empty v-if="!loading && !errorMsg && !hasData"
+    :description="snapshot?.message || '尚未完成首次检查'" style="padding:60px 0" />
 
   <template v-if="hasData">
+    <!-- ====== 门禁结论条 ====== -->
     <a-card :class="['gate-card', `gate-${stateTone.color}`]">
       <div class="gate-main">
-        <a-tag :color="stateTone.color" class="gate-tag">
-          {{ stateTone.text }}
-        </a-tag>
+        <a-tag :color="stateTone.color" class="gate-tag">{{ stateTone.text }}</a-tag>
         <div class="gate-meta">
-          <span>检查时间：{{ snapshot?.checked_at }}</span>
-          <span>交易日：{{ snapshot?.calendar?.is_trading_day ? '是' : '否' }}
-            （{{ sessionText }}）</span>
+          <span>{{ snapshot?.checked_at }}</span>
+          <span>{{ snapshot?.calendar?.is_trading_day ? '交易日' : '非交易日' }} · {{ sessionText }}</span>
         </div>
       </div>
       <div v-if="snapshot?.blockers?.length" class="gate-blockers">
-        <p v-for="b in snapshot.blockers" :key="b.service">
-          <strong>{{ b.service }}</strong>：{{ b.reason }}
+        <p v-for="b in snapshot.blockers" :key="b.dimension + b.object">
+          <strong>{{ b.object }}</strong> — {{ b.reason }}
         </p>
       </div>
     </a-card>
 
-    <a-row :gutter="16" class="svc-grid">
-      <a-col v-for="svc in services" :key="svc.name" :xs="24" :md="12">
-        <a-card :class="['svc-card', { 'svc-bad': svc.health !== 'up' || svc.init_state !== 'ready' }]">
-          <div class="svc-head">
-            <div>
-              <strong class="svc-name">{{ svc.name }}</strong>
-              <span class="muted">{{ svc.host }}</span>
-            </div>
-            <div class="svc-tags">
-              <a-tag :color="toneOf(HEALTH_MAP, svc.health).color">
-                健康 {{ toneOf(HEALTH_MAP, svc.health).text }}
-              </a-tag>
-              <a-tag :color="toneOf(INIT_MAP, svc.init_state).color">
-                初始化 {{ toneOf(INIT_MAP, svc.init_state).text }}
-              </a-tag>
-            </div>
-          </div>
-
-          <p v-if="svc.health_reason" class="svc-reason">{{ svc.health_reason }}</p>
-
-          <div v-if="Object.keys(svc.components).length" class="svc-line">
-            <span class="line-label">关键组件：</span>
-            <a-tag
-              v-for="(st, key) in svc.components"
-              :key="key"
-              :color="st === 'UP' ? 'success' : 'error'"
-              class="comp-tag"
-            >
-              {{ key }} {{ st }}
+    <!-- ====== 三维度卡片 ====== -->
+    <a-row :gutter="16" class="dim-grid">
+      <a-col v-for="dk in dimKeys" :key="dk" :xs="24" :md="8">
+        <a-card size="small"
+          :class="['dim-card', {
+            'dim-err': dimensions[dk]?.state === 'fail',
+          }]"
+        >
+          <!-- 标题 -->
+          <div class="dim-head">
+            <span class="dim-icon">{{ DIM_ICONS[dk] }}</span>
+            <span class="dim-title">{{ DIM_LABELS[dk] }}</span>
+            <a-tag :color="dimTag(dimensions[dk]?.state).color" size="small">
+              {{ dimTag(dimensions[dk]?.state).text }}
             </a-tag>
           </div>
 
-          <div v-if="svc.jobs.length" class="job-list">
-            <div v-for="(job, idx) in svc.jobs" :key="idx" class="job-item">
-              <a-tag :color="toneOf(JOB_MAP, job.state).color" class="job-tag">
-                {{ toneOf(JOB_MAP, job.state).text }}
-              </a-tag>
-              <span class="job-handler">{{ job.handler || '任务#' + job.job_id }}</span>
-              <span v-if="job.message" class="job-msg">{{ job.message }}</span>
+          <!-- ① bis 基础信息就绪 -->
+          <template v-if="dk === 'bis_init'">
+            <div v-if="dimensions[dk]?.tasks && Object.keys(dimensions[dk].tasks).length" class="task-list">
+              <div v-for="(info, tid) in dimensions[dk].tasks" :key="tid" class="task-row">
+                <a-tag :color="(TASK_MARK[info.status]||{color:'default'}).color" class="task-dot">
+                  {{ (TASK_MARK[info.status]||{text:info.status}).text }}
+                </a-tag>
+                <span class="task-name">{{ info.name || tid }}</span>
+              </div>
             </div>
-          </div>
+            <div v-if="block(dk).length" class="dim-err">
+              <p v-for="b in block(dk)" :key="b.object">{{ b.object }}：{{ b.reason }}</p>
+            </div>
+          </template>
+
+          <!-- ② 核心服务就绪 → 只给结论，不列服务 -->
+          <template v-if="dk === 'core_services'">
+            <div v-if="block(dk).length" class="dim-err">
+              <p v-for="b in block(dk)" :key="b.object">{{ b.object }}：{{ b.reason }}</p>
+            </div>
+            <p v-else class="dim-ok-text">全部服务 actuator 健康，关键组件正常</p>
+          </template>
+
+          <!-- ③ 交易通道连通 -->
+          <template v-if="dk === 'trade_channels'">
+            <div v-if="dimensions[dk]?.channels?.length" class="ch-list">
+              <div v-for="ch in dimensions[dk].channels" :key="ch.id"
+                :class="['ch-row', { 'ch-bad': ch.state !== 'pass' }]"
+              >
+                <div class="ch-line1">
+                  <strong>{{ ch.id }}</strong>
+                  <span class="ch-market">{{ ch.market }}</span>
+                  <a-tag :color="(CH_SESS[ch.session_status]||{color:'default'}).color" size="small">
+                    {{ (CH_SESS[ch.session_status]||{text:ch.session_status}).text }}
+                  </a-tag>
+                </div>
+                <div class="ch-line2">
+                  <span>网络 {{ (CH_NET[ch.network]||ch.network) }}</span>
+                </div>
+                <!-- 会话明细 -->
+                <div v-if="ch.sessions?.length" class="sess-list">
+                  <div v-for="s in ch.sessions" :key="s.service_id" class="sess-row">
+                    <a-tag :color="s.status ? 'success' : (s.required ? 'error' : 'warning')" size="small">
+                      {{ s.status ? '✓' : '✗' }}
+                    </a-tag>
+                    <span class="sess-role">{{ s.role }}</span>
+                    <span class="sess-addr">{{ s.address }}</span>
+                  </div>
+                </div>
+                <p v-if="ch.reason"
+                  :class="['ch-reason', { 'ch-reason-warn': ch.state === 'pass' }]">{{ ch.reason }}</p>
+              </div>
+            </div>
+            <div v-if="block(dk).length && !dimensions[dk]?.channels?.length" class="dim-err">
+              <p v-for="b in block(dk)" :key="b.object">{{ b.object }}：{{ b.reason }}</p>
+            </div>
+            <p v-if="dimensions[dk]?.note" class="dim-note">{{ dimensions[dk]?.note }}</p>
+          </template>
         </a-card>
       </a-col>
     </a-row>
@@ -202,118 +209,42 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.gate-card {
-  margin-bottom: 16px;
-}
+/* ---- 门禁 ---- */
+.gate-card { margin-bottom: 16px; }
+.gate-main { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between; }
+.gate-tag { margin: 0; font-size: 20px; padding: 8px 20px; }
+.gate-meta { display: flex; flex-wrap: wrap; gap: 18px; color: var(--text-muted); font-size: 13px; }
+.gate-blockers { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-soft); }
+.gate-blockers p { margin: 4px 0; color: #cf1322; font-size: 13px; }
 
-.gate-main {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  align-items: center;
-  justify-content: space-between;
-}
+/* ---- 维度卡片 ---- */
+.dim-grid { row-gap: 16px; }
+.dim-card.dim-err { border-color: rgba(207,19,34,0.3); background: rgba(207,19,34,0.02); }
+.dim-head { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+.dim-icon { font-size: 14px; }
+.dim-title { font-size: 14px; font-weight: 600; flex: 1; }
+.dim-ok-text { font-size: 12px; color: var(--text-muted); margin: 0; }
+.dim-note { margin: 8px 0 0; color: var(--text-muted); font-size: 12px; font-style: italic; }
+.dim-err { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-soft); }
+.dim-err p { margin: 3px 0; color: #cf1322; font-size: 12px; }
 
-.gate-tag {
-  margin: 0;
-  font-size: 18px;
-  padding: 6px 16px;
-}
+/* ---- ① bis 任务 ---- */
+.task-list { display: flex; flex-direction: column; gap: 2px; }
+.task-row { display: flex; align-items: center; gap: 6px; padding: 4px 0; }
+.task-dot { min-width: 28px; padding: 0 6px; text-align: center; line-height: 20px; }
+.task-name { font-size: 13px; }
 
-.gate-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 18px;
-  color: var(--text-muted);
-  font-size: 13px;
-}
-
-.gate-blockers {
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--border-soft);
-}
-
-.gate-blockers p {
-  margin: 4px 0;
-  color: #cf1322;
-}
-
-.svc-grid {
-  row-gap: 16px;
-}
-
-.svc-card.svc-bad {
-  border-color: rgba(207, 19, 34, 0.35);
-}
-
-.svc-head {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: flex-start;
-  justify-content: space-between;
-}
-
-.svc-name {
-  margin-right: 10px;
-  font-size: 15px;
-}
-
-.muted {
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.svc-tags {
-  display: flex;
-  gap: 6px;
-}
-
-.svc-reason {
-  margin: 12px 0 0;
-  color: #d46b08;
-  font-size: 13px;
-}
-
-.svc-line {
-  margin-top: 14px;
-}
-
-.line-label {
-  color: var(--text-muted);
-  font-size: 13px;
-}
-
-.comp-tag {
-  margin-bottom: 4px;
-}
-
-.job-list {
-  margin-top: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.job-item {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  font-size: 13px;
-}
-
-.job-tag {
-  margin: 0;
-}
-
-.job-handler {
-  color: var(--text-primary);
-}
-
-.job-msg {
-  flex-basis: 100%;
-  color: #cf1322;
-}
+/* ---- ③ 通道 ---- */
+.ch-list { display: flex; flex-direction: column; gap: 6px; }
+.ch-row { padding: 8px; border-radius: 4px; background: rgba(0,0,0,0.02); border: 1px solid var(--border-soft); }
+.ch-bad { border-color: rgba(207,19,34,0.2); background: rgba(207,19,34,0.02); }
+.ch-line1 { display: flex; align-items: center; gap: 6px; }
+.ch-market { font-size: 11px; color: var(--text-muted); }
+.ch-line2 { margin-top: 4px; font-size: 11px; color: var(--text-muted); display: flex; gap: 4px; }
+.sess-list { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; }
+.sess-row { display: flex; align-items: center; gap: 6px; }
+.sess-role { font-size: 12px; }
+.sess-addr { font-size: 11px; color: var(--text-muted); margin-left: auto; }
+.ch-reason { margin: 6px 0 0; font-size: 12px; color: #cf1322; }
+.ch-reason-warn { color: #d48806; }
 </style>

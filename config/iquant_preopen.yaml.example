@@ -1,12 +1,13 @@
-# iQuant 开盘前健康检查配置（bis / commons / front / risk）
-# 用法：复制本文件为 iquant_preopen.yaml，按需修改；真实文件可能含口令，不入库，由部署方注入。
+# iQuant 盘前交易就绪检查配置（三个业务维度 → 可交易门禁）
+# 用法：复制本文件为 iquant_preopen.yaml，按需修改；真实文件不入库，由部署方注入。
 #   copy config\iquant_preopen.yaml.example config\iquant_preopen.yaml
-# 也可用环境变量 AIOPS_IQUANT_PREOPEN_* 覆盖（建议口令走环境变量，不写明文）。
+# 也可用环境变量 AIOPS_IQUANT_PREOPEN_* 覆盖。
 #
-# 检查方式（双通道）：
-#   - 健康：HTTP 拉取各服务 /actuator/health，判定整体 status 与关键组件（db/consul/config）；
-#   - 初始化：经 SSH 读取当日 xxl-job 任务记录，按 JobThread 分组，成功 end 优先、
-#     无 end 但命中失败标志则判失败；不硬编码“必须出现的任务”，critical_jobs 留空即通用扫描。
+# 三个维度：
+#   1. bis 基础信息就绪 —— bis 服务健康 + 每日初始化任务全部成功
+#   2. 核心服务就绪     —— commons / front / risk actuator 健康
+#   3. 交易通道连通     —— CFETS / SGE / SHFE 通道 session 日志证据
+#                          （CFETS 已确认：front_cmdm 的 "Received logon response"）
 
 # 功能总开关。false（默认）不启动；true 时 FastAPI 启动注册开盘前定时检查。
 enabled: false
@@ -15,11 +16,8 @@ enabled: false
 # 定时任务内部还会校验交易日，非交易日（周末/节假日）自动跳过。
 check_time: "08:50"
 
-# actuator HTTP 调用超时（秒），超时即转 SSH 兜底。
+# actuator HTTP 调用超时（秒）；四个端点并发探测，整轮耗时上限约为此值。
 http_timeout_seconds: 5
-
-# 进程启动未超此时长（秒）且当日尚无 xxl 任务记录时，init 判为 initializing 而非 unknown。
-init_window_seconds: 120
 
 # 判定整体健康时必须为 UP 的关键组件；任一非 UP 即 degraded。
 critical_components:
@@ -27,63 +25,90 @@ critical_components:
   - "consul"
   - "clientConfigServer"
 
-# 任务成功标志正则（同一 JobThread 内命中即视为该任务成功，优先级高于失败标志）。
-success_pattern: "job end"
-# 任务失败标志正则（无成功 end 且命中即判失败）。
-failure_pattern: "任务异常|job error|任务失败|job failed|执行失败"
-# 误报排除：一行同时包含下列全部子串时视为成功（如 errorCode=200000 却被打成 ERROR）。
-false_positive_markers:
-  - "errorCode = 200000"
-  - "errorMsg = 成功"
-
-defaults:
-  port: 22
-  username: "admin"
-  # 口令建议用环境变量 AIOPS_IQUANT_PREOPEN_PASSWORD 注入，不在此留明文。
-  password: ""
-  key_filename: ""
-  timeout: 15
-
+# =============== 维度二：核心服务 actuator 目标 ===============
 targets:
   - name: "bis"
     host: "10.242.184.51"
     http_base: "http://10.242.184.51:9050"
     health_path: "/actuator/health"
-    process_match: "com.kingstar.ceres.bis.Application"
-    expected_ports:
-      - 9050
-    runtime_log: "/home/admin/logs/bis/runtime.log"
-    # bis 有独立 xxl 本地日志目录（按日期子目录），配置后优先读取 handleCode。
-    xxl_log_dir: "/home/admin/data/xxl-job/pricinganalysis"
-    # 关键任务清单：留空则通用扫描当日全部 xxl 任务；业务确认后可填 handler 简单名。
-    critical_jobs: []
 
   - name: "commons"
     host: "10.242.184.49"
     http_base: "http://10.242.184.49:9600"
     health_path: "/actuator/health"
-    process_match: "com.kingstar.ceres.commons.Application"
-    expected_ports:
-      - 9600
-    runtime_log: "/home/admin/app/ceres_fiims_commons/logs/commons/runtime.log"
-    critical_jobs: []
 
   - name: "front"
     host: "10.242.184.49"
     http_base: "http://10.242.184.49:9640"
     health_path: "/actuator/health"
-    process_match: "com.kingstar.ceres.front.Application"
-    expected_ports:
-      - 9640
-    runtime_log: "/home/admin/app/ceres_fiims_front/log/front/runtime.log"
-    critical_jobs: []
 
   - name: "risk"
     host: "10.242.184.49"
     http_base: "http://10.242.184.49:9610"
     health_path: "/actuator/health"
-    process_match: "com.kingstar.ceres.risk.Application"
-    expected_ports:
-      - 9610
-    runtime_log: "/home/admin/app/ceres_fiims_risk/logs/risk/runtime.log"
-    critical_jobs: []
+
+# =============== 维度一：bis 初始化任务检查 ===============
+bis_init:
+  # bis 初始化任务查询 API（bis 服务自身端点，非 iQuant 网关）
+  api: "http://10.242.184.51:9050/v1/base_init/list"
+
+  # 仅列“当日(initDate)开盘交易”的必要任务（从 bis 源码 InitTaskConstant.java
+  # 与 InitTaskController.java 确认）。任务 10/60/80 的 opDate 属于上一交易日
+  # (carryOverDate)：10 结转、60 昨日日终持仓统计为上日日终批次，80 成交利差
+  # 计算为成交后处理，均非当日开盘前置，故不纳入。
+  required_tasks:
+    - { task_id: "20", name: "RDI文件导入任务",  required: true }
+    - { task_id: "30", name: "重置序列号任务",   required: true }
+    - { task_id: "70", name: "日初持仓初始化",   required: true }
+
+# =============== 维度三：交易通道检查 ===============
+# SSH 连接默认参数（各通道可逐项覆盖）
+ssh_defaults:
+  port: 22
+  username: "admin"
+  password: ""
+  key_filename: ""
+  timeout: 10
+
+# 通道判定以前置机实时心跳为准（不再使用历史 session 时间窗口）
+
+# 各通道超时（秒）
+timeouts:
+  tcp: 2
+  http: 5
+  sftp: 10
+
+channels:
+  # ---- CFETS 通道（银行间本币市场，前置 front_cmdm 发起）----
+  # 权威证据：前置机每 5 秒心跳，connections 内每个会话带 serviceID/status。
+  # IPD（交易/下单）必需，不通即不可交易；MKT（行情）可选，不通仅告警。
+  - id: CFETS
+    market: CFETS
+    gateway_host: "10.242.184.54"
+    gateway_port: 8094
+    ssh_host: "10.242.184.54"
+    log_path: "/home/admin/logs/front_cmdm/runtime.log"
+    sessions:
+      - { service_id: "CFETS-IPD-INFI-1", role: "交易(IPD)", required: true }
+      - { service_id: "CFETS-MKT-INFI-1", role: "行情(MKT)", required: false }
+
+  # ---- SGE 通道（上海黄金交易所，独立网关）----
+  # TODO：gateway_host / log_path / sessions 需与网关负责人确认
+  # - id: SGE
+  #   market: SGE
+  #   gateway_host: "10.242.x.x"
+  #   gateway_port: 22
+  #   log_path: "/path/to/sge/gateway/runtime.log"
+  #   sessions:
+  #     - { service_id: "...", role: "交易", required: true }
+
+  # ---- SHFE 通道（上海期货交易所，独立网关）----
+  # TODO：gateway_host / log_path / sessions 需与网关负责人确认
+  # - id: SHFE
+  #   market: SHFE
+  #   gateway_host: "10.242.x.x"
+  #   gateway_port: 22
+  #   log_path: "/path/to/shfe/gateway/runtime.log"
+  #   sessions:
+  #     - { service_id: "...", role: "交易", required: true }
+  #     - "认证失败"
