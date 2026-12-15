@@ -1,55 +1,51 @@
 # -*- coding: utf-8 -*-
-"""开盘前健康检查编排：配置展开、两维判定、全局可交易门禁。
+"""开盘前交易就绪检查编排：三个业务维度并发 + 全局可交易门禁。
 
-按主机复用 SSH 连接：HTTP 拉 actuator 健康（先行，快），SSH 读
-xxl 任务结果（后补，可优雅降级）；每服务输出 health/init 两维，
-结合交易日历给出全局结论。判定规则集中、可单测，不依赖 LLM。
+三个维度：
+  1. bis 基础信息就绪 —— bis 服务健康 + 每日初始化任务全部成功
+  2. 核心服务就绪     —— commons / front / risk actuator 健康
+  3. 交易通道连通     —— CFETS / SGE / SHFE 通道 session 证据（待调研后实现）
+
+三维度线程池并发，单维度/单子项超时独立隔离，任一维度有阻断即门禁 not_ready。
+整轮耗时上限 ≈ 最慢的单个维度，目标 ≤ 10s。
 """
 import logging
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
 from ...config import load_config
 from ..probe import calendar as cal_mod
-from ..probe import probes
-from ..ssh_client import SshLogClient, SshLogError
-from . import http_probe, init_check
+from . import http_probe
+from .base_info import run_bis_init_check
+from .channel import run_channel_check
 
 logger = logging.getLogger(__name__)
 
-# ---- health 枚举 ----
+# ---- health 枚举（维度二沿用） ----
 HEALTH_UP = "up"
 HEALTH_DEGRADED = "degraded"
 HEALTH_DOWN = "down"
-HEALTH_UNKNOWN = "unknown"
-
-# ---- init 枚举 ----
-INIT_STOPPED = "stopped"
-INIT_READY = "ready"
-INIT_FAILED = "failed"
-INIT_INITIALIZING = "initializing"
-INIT_UNKNOWN = "unknown"
 
 # ---- 全局结论枚举 ----
 TRADE_TRADABLE = "tradable"
 TRADE_OUTSIDE = "outside_hours"
 TRADE_NOT_READY = "not_ready"
+TRADE_DEGRADED = "degraded"  # 无故障但有通道无法验证，需人工确认
+
+# 通道中表示"无法确认"的会话状态：仅心跳采集/解析失败时出现
+UNVERIFIED_SESSION_STATES = ("evidence_unavailable",)
+
+# ---- 维度状态枚举 ----
+DIM_PASS = "pass"
+DIM_FAIL = "fail"
+DIM_SKIP = "skip"  # 维度未启用/暂不支持时跳过，不参与门禁判定
 
 _DEFAULTS = {
     "enabled": False,
     "check_time": "08:50",
     "http_timeout_seconds": 5,
-    "init_window_seconds": 120,
     "critical_components": ["db", "consul", "clientConfigServer"],
-    "success_pattern": "job end",
-    "failure_pattern": "任务异常|job error|任务失败|job failed|执行失败",
-    "false_positive_markers": ["errorCode = 200000", "errorMsg = 成功"],
-    "port": 22,
-    "username": "admin",
-    "password": "",
-    "key_filename": "",
-    "timeout": 8,
 }
-_INHERIT = ("port", "username", "password", "key_filename", "timeout")
 
 
 # ---------------- 配置 ----------------
@@ -65,28 +61,19 @@ def is_enabled(cfg=None):
 
 
 def normalize_targets(cfg):
-    """展开 defaults + targets 为含完整参数的 target 列表。"""
-    defaults = cfg.get("defaults") or {}
+    """展开 targets 为仅含 actuator 探测所需字段的列表。"""
     result = []
     for raw in cfg.get("targets") or []:
-        target = {k: defaults[k] for k in _INHERIT if k in defaults}
-        target.update({k: raw[k] for k in _INHERIT if k in raw})
-        target.update({
+        result.append({
             "name": raw["name"],
             "host": raw["host"],
             "http_base": raw["http_base"],
             "health_path": raw.get("health_path", "/actuator/health"),
-            "process_match": raw["process_match"],
-            "expected_ports": list(raw.get("expected_ports") or []),
-            "runtime_log": raw.get("runtime_log", ""),
-            "xxl_log_dir": raw.get("xxl_log_dir", ""),
-            "critical_jobs": list(raw.get("critical_jobs") or []),
         })
-        result.append(target)
     return result
 
 
-# ---------------- 单服务判定 ----------------
+# ---------------- 单服务判定（维度二） ----------------
 
 def evaluate_health_state(health_json, critical_components):
     """actuator 成功时判定 health，返回 (state, 关键组件, 全部组件)。"""
@@ -103,18 +90,9 @@ def evaluate_health_state(health_json, critical_components):
     return state, critical, all_components
 
 
-def summarize_init(jobs):
-    """任务级状态汇总为服务级 init：失败优先，其次就绪，否则 unknown。"""
-    if any(j["state"] == init_check.JOB_FAILED for j in jobs):
-        return INIT_FAILED
-    if any(j["state"] == init_check.JOB_SUCCEEDED for j in jobs):
-        return INIT_READY
-    return INIT_UNKNOWN
-
-
 def _fetch_http_health(target, cfg):
-    """尝试 HTTP 拉取 actuator 健康，成功返回 (state, critical, all_components)，
-    失败返回 (None, None, None, error_reason)。"""
+    """尝试 HTTP 拉取 actuator 健康，成功返回 (state, critical, all, "")，
+    失败返回 (None, {}, {}, error_reason)。"""
     try:
         health_json = http_probe.fetch_health(
             target["http_base"], target["health_path"],
@@ -126,121 +104,103 @@ def _fetch_http_health(target, cfg):
         return None, {}, {}, "actuator 不可达：%s" % exc
 
 
-def _empty_service(target):
-    """构建服务结果的骨架 dict。"""
+# ---------------- 维度二：核心服务就绪 ----------------
+
+def _run_core_services_check(cfg, session=None):
+    """并发探测全部 actuator 健康端点，返回维度结果 dict。
+
+    session 仅为统一维度函数签名，actuator 健康判定不区分时段。
+    """
+    targets = normalize_targets(cfg)
+    logger.info("维度二 核心服务：%d 个目标 actuator 并发探测", len(targets))
+
+    def _probe_safe(target):
+        try:
+            return _fetch_http_health(target, cfg)
+        except Exception as exc:
+            logger.warning("  %s 探测异常: %s", target["name"], exc)
+            return None, {}, {}, "actuator 探测异常：%s" % exc
+
+    services = []
+    with ThreadPoolExecutor(max_workers=max(1, len(targets))) as pool:
+        for target, result in zip(targets, pool.map(_probe_safe, targets)):
+            h_state, h_critical, h_all, h_reason = result
+            services.append({
+                "name": target["name"],
+                "host": target["host"],
+                "http_base": target["http_base"],
+                "health": h_state or HEALTH_DOWN,
+                "components": h_critical,
+                "all_components": h_all,
+                "health_reason": h_reason,
+            })
+            logger.info("  %s → %s", target["name"], services[-1]["health"])
+
+    blocker_services = [s for s in services if s["health"] != HEALTH_UP]
+    blockers = [{
+        "dimension": "core_services",
+        "object": s["name"],
+        "reason": s["health_reason"] or "health=%s" % s["health"],
+    } for s in blocker_services]
+
+    state = DIM_FAIL if blockers else DIM_PASS
     return {
-        "name": target["name"], "host": target["host"],
-        "http_base": target["http_base"],
-        "expected_ports": target["expected_ports"],
-        "process": None, "listening_ports": [],
-        "health": HEALTH_UNKNOWN, "components": {}, "all_components": {},
-        "health_reason": "",
-        "init_state": INIT_UNKNOWN, "jobs": [],
+        "state": state,
+        "services": services,
+        "blockers": blockers,
     }
 
 
-def evaluate_service(target, host_procs, listening, client, cfg, date_str,
-                     http_health=None):
-    """单服务两维状态：进程 + 预取的 actuator 健康 + xxl 初始化。
-
-    http_health：可选，由主流程 HTTP 先行阶段预取的三元组
-    (health_state, critical_components, all_components, reason)。
-    client 为 None 时跳过 SSH 初始化检查（init 保持 unknown）。
-    """
-    result = _empty_service(target)
-
-    # 应用 HTTP 先行结果。
-    if http_health is not None:
-        h_state, h_critical, h_all, h_reason = http_health
-        if h_state is not None:
-            result["health"] = h_state
-            result["components"] = h_critical
-            result["all_components"] = h_all
-        else:
-            result["health_reason"] = h_reason
-            # 无 SSH 进程信息时，health 留 HTTP 判定为 unknown；
-            # 有 SSH 进程信息时，由下方端口兜底覆盖。
-
-    matched = probes.match_process(host_procs, target["process_match"])
-    if not matched:
-        # 进程不存在：init 直接 stopped，health 若 HTTP 未取到则 down。
-        if http_health is None or http_health[0] is None:
-            result["health"] = HEALTH_DOWN
-        result["init_state"] = INIT_STOPPED
-        result["health_reason"] = result["health_reason"] or "进程不存在"
-        return result
-
-    proc = matched[0]
-    result["process"] = {
-        "pid": proc["pid"], "etime": proc["etime"],
-        "age_seconds": proc["age_seconds"]}
-    result["listening_ports"] = [
-        p for p in target["expected_ports"] if p in listening]
-
-    # 健康：HTTP 已覆盖时不覆盖；HTTP 失败时用监听端口兜底。
-    if http_health is None or http_health[0] is None:
-        # HTTP 未预取或失败 → 端口兜底。
-        if result["listening_ports"]:
-            result["health"] = HEALTH_DEGRADED
-        else:
-            result["health"] = HEALTH_DOWN
-
-    # 初始化：仅当 SSH client 可用时读取 xxl 任务结果。
-    if client is not None:
-        shell_timeout = max(5, int(cfg.get("timeout", 15)) // 2)
-        job_lists = []
-        if target["xxl_log_dir"]:
-            text = init_check.read_xxl_dir(
-                client, target["xxl_log_dir"], date_str,
-                timeout=shell_timeout)
-            job_lists.append(init_check.parse_handle_code_jobs(text))
-        lines = init_check.read_runtime_xxl(
-            client, target["runtime_log"], date_str,
-            timeout=shell_timeout)
-        job_lists.append(init_check.classify_jobs(
-            lines, cfg["success_pattern"], cfg["failure_pattern"],
-            cfg["false_positive_markers"]))
-        result["jobs"] = init_check.merge_jobs(*job_lists)
-        result["init_state"] = summarize_init(result["jobs"])
-        # 进程在但无任务记录、且启动时长未超初始化窗口 → 仍为 initializing。
-        if result["init_state"] == INIT_UNKNOWN and result["process"]:
-            age = result["process"].get("age_seconds") or 0
-            if age < cfg.get("init_window_seconds", 120):
-                result["init_state"] = INIT_INITIALIZING
-    return result
+_run_channel_check = run_channel_check
 
 
-def build_ssh_client(base):
-    """按 target 连接参数构造单台主机的 SSH 客户端（便于离线打桩）。"""
-    return SshLogClient(
-        base["host"], port=base["port"], username=base["username"],
-        password=base["password"] or None,
-        key_filename=base["key_filename"] or None,
-        timeout=base["timeout"])
+# ---------------- 维度编排 ----------------
+
+def _dimension_worker(dim_key, fn, cfg, session):
+    """单个维度的安全包装：异常/超时均为该维度失败，不冒泡。"""
+    try:
+        result = fn(cfg, session)
+    except Exception as exc:
+        logger.warning("维度 %s 异常：%s", dim_key, exc)
+        result = {
+            "state": DIM_FAIL,
+            "blockers": [{
+                "dimension": dim_key,
+                "object": dim_key,
+                "reason": "维度执行异常：%s" % exc,
+            }],
+        }
+    return dim_key, result
 
 
 # ---------------- 全局门禁 ----------------
 
-def _blocker(service):
-    parts = []
-    if service["health"] != HEALTH_UP:
-        parts.append("health=%s" % service["health"])
-    if service["init_state"] != INIT_READY:
-        parts.append("init=%s" % service["init_state"])
-    failed = [j["handler"] for j in service["jobs"]
-              if j["state"] == init_check.JOB_FAILED]
-    if failed:
-        parts.append("失败任务=%s" % "、".join(failed))
-    return {"service": service["name"], "reason": "；".join(parts)}
+def evaluate_gate(dimensions, calendar_snapshot):
+    """三维度门禁聚合：非交易时段返回 outside_hours；否则全 pass/skip 即 tradable。
 
-
-def evaluate_preopen(services, calendar_snapshot):
-    """非交易日/非开盘前后返回 outside_hours；否则按两维状态判定门禁。"""
+    只有 state=="fail" 的维度才产生阻断；state=="skip" 的维度（如未实现的
+    通道检查）不参与判定，即不因"未检查"而阻断交易。
+    """
     if calendar_snapshot["session"] not in (cal_mod.PRE_OPEN, cal_mod.TRADING):
         return TRADE_OUTSIDE, []
-    blockers = [_blocker(s) for s in services
-                if s["health"] != HEALTH_UP or s["init_state"] != INIT_READY]
-    return (TRADE_NOT_READY if blockers else TRADE_TRADABLE), blockers
+
+    all_blockers = []
+    for dim_key, dim_result in dimensions.items():
+        if dim_result.get("state") == DIM_FAIL:
+            all_blockers.extend(dim_result.get("blockers") or [])
+
+    return (TRADE_NOT_READY if all_blockers else TRADE_TRADABLE), all_blockers
+
+
+def _has_unverified_channel(dimensions):
+    """交易时段是否存在'无法确认'的通道（无负面证据但缺有效 session 证据）。"""
+    ch_dim = dimensions.get("trade_channels")
+    if not isinstance(ch_dim, dict):
+        return False
+    for ch in ch_dim.get("channels") or []:
+        if ch.get("session_status") in UNVERIFIED_SESSION_STATES:
+            return True
+    return False
 
 
 def _count(items, key):
@@ -250,94 +210,83 @@ def _count(items, key):
     return counts
 
 
-# ---------------- 主流程：HTTP 先行、SSH 后补 ----------------
+# ---------------- 主流程 ----------------
+
+
+def _build_dimensions():
+    """构建维度列表（每次调用时查找最新函数引用，支持测试 monkeypatch）。"""
+    return [
+        ("bis_init",       "bis 基础信息就绪", run_bis_init_check),
+        ("core_services",  "核心服务就绪",     _run_core_services_check),
+        ("trade_channels", "交易通道连通",     _run_channel_check),
+    ]
+
 
 def run_preopen(now=None):
-    """执行开盘前检查，HTTP 先行（快）、SSH 后补（可优雅降级）。
+    """三维度线程池并发检查 → 门禁聚合，返回快照 dict。
 
-    Phase 1: 对所有 target 尝试 actuator 健康端点（5s 超时），
-             确保即使 SSH 全不通也能给出 health 维度结果。
-    Phase 2: 按主机复用 SSH，补充进程/端口/xxl 初始化结果；
-             主机不可达时 init=unknown，不阻断 HTTP 已取得的 health。
+    所有维度在同一线程池并发，单维度异常/超时只影响自身结果，
+    整轮耗时上限约等于最慢的单个维度，而非各维度耗时之和。
     """
     cfg = load_preopen_config()
     if not is_enabled(cfg):
         return {"status": "disabled", "source": "iquant_preopen"}
 
     now = now or datetime.now()
-    date_str = now.strftime("%Y-%m-%d")
-    targets = normalize_targets(cfg)
-    logger.info("开盘前检查开始：%d 个目标，HTTP 先行阶段", len(targets))
-
-    # ---- Phase 1: HTTP 先行（独立于 SSH，每个 target 最长 5s）----
-    http_cache = {}
-    for target in targets:
-        http_cache[target["name"]] = _fetch_http_health(target, cfg)
-        h_state = http_cache[target["name"]][0]
-        logger.info("  HTTP %s → %s", target["name"],
-                    h_state or "失败")
-
-    # ---- Phase 2: SSH 按主机后补 ----
-    by_host = {}
-    for target in targets:
-        by_host.setdefault(target["host"], []).append(target)
-
-    services = []
-    for host, host_targets in by_host.items():
-        base = host_targets[0]
-        client = build_ssh_client(base)
-        host_procs, listening = [], set()
-        ssh_ok = False
-        ssh_error = ""
-        try:
-            logger.info("  SSH 连接 %s ...", host)
-            client.connect()
-            host_procs, listening = probes.collect_host_raw(client)
-            ssh_ok = True
-            logger.info("  SSH %s 成功, %d 进程", host, len(host_procs))
-        except SshLogError as exc:
-            ssh_error = "SSH(%s)：%s" % (host, exc)
-            logger.warning("  SSH %s 失败: %s", host, exc)
-        except Exception as exc:
-            ssh_error = "SSH(%s)：%s" % (host, exc)
-            logger.warning("  SSH %s 异常: %s", host, exc)
-
-        try:
-            for target in host_targets:
-                http_health = http_cache.get(target["name"])
-                if ssh_ok:
-                    svc = evaluate_service(
-                        target, host_procs, listening, client,
-                        cfg, date_str, http_health=http_health)
-                else:
-                    # SSH 不可达：HTTP 先行结果保留，进程/init 标记
-                    svc = evaluate_service(
-                        target, [], set(), None,
-                        cfg, date_str, http_health=http_health)
-                    if svc["init_state"] == INIT_UNKNOWN:
-                        svc["health_reason"] = (
-                            svc["health_reason"] or ssh_error)
-                services.append(svc)
-        finally:
-            if ssh_ok:
-                client.close()
-
     calendar_snapshot = cal_mod.describe(now)
-    state, blockers = evaluate_preopen(services, calendar_snapshot)
-    logger.info("开盘前检查完成：preopen=%s, health=%s, init=%s",
-                state,
-                _count(services, "health"),
-                _count(services, "init_state"))
+
+    # 非交易时段：不执行检查，直接返回 outside_hours
+    if calendar_snapshot["session"] not in (cal_mod.PRE_OPEN, cal_mod.TRADING):
+        return {
+            "status": "ok", "source": "iquant_preopen",
+            "checked_at": now.replace(microsecond=0).isoformat(),
+            "calendar": calendar_snapshot,
+            "preopen_state": TRADE_OUTSIDE,
+            "dimensions": {},
+            "blockers": [],
+            "services": [],
+            "summary": {"total": 0, "health": {}},
+        }
+
+    dimensions_list = _build_dimensions()
+    logger.info("开盘前交易就绪检查开始：%d 个维度并发", len(dimensions_list))
+
+    dimensions = {}
+    with ThreadPoolExecutor(max_workers=len(dimensions_list)) as pool:
+        current_session = calendar_snapshot["session"]
+        futures = {
+            pool.submit(_dimension_worker, dim_key, fn, cfg, current_session): dim_key
+            for dim_key, _display, fn in dimensions_list
+        }
+        for future in as_completed(futures):
+            dim_key, result = future.result()
+            dimensions[dim_key] = result
+            logger.info("  维度 %s → %s", dim_key, result.get("state"))
+
+    state, blockers = evaluate_gate(dimensions, calendar_snapshot)
+
+    # 无阻断但有通道无法验证：降级为"待确认"，不把不确定当通过
+    if state == TRADE_TRADABLE and _has_unverified_channel(dimensions):
+        state = TRADE_DEGRADED
+
+    # 向后兼容：从维度二提取 services 列表
+    services = []
+    cs = dimensions.get("core_services", {})
+    if isinstance(cs, dict):
+        services = cs.get("services") or []
+
+    logger.info("开盘前交易就绪检查完成：preopen=%s, blockers=%d",
+                state, len(blockers))
     return {
         "status": "ok", "source": "iquant_preopen",
         "checked_at": now.replace(microsecond=0).isoformat(),
         "calendar": calendar_snapshot,
         "preopen_state": state,
+        "dimensions": dimensions,
         "blockers": blockers,
         "services": services,
         "summary": {
             "total": len(services),
             "health": _count(services, "health"),
-            "init_state": _count(services, "init_state"),
         },
     }

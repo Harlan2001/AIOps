@@ -29,12 +29,6 @@ const router = createRouter({
       meta: { title: '实时异常' },
     },
     {
-      path: '/status',
-      name: 'status',
-      component: () => import('@/views/status/StatusView.vue'),
-      meta: { title: '服务状态' },
-    },
-    {
       path: '/preopen',
       name: 'preopen',
       component: () => import('@/views/preopen/PreopenView.vue'),
