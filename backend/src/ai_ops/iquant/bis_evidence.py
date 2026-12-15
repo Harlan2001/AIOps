@@ -1,15 +1,27 @@
-"""固定的 BIS 业务库取证查询。查询结果表示当前库状态。"""
+"""固定的 BIS 业务库取证查询。诊断时自动执行，结果表示当前库状态。
+
+覆盖范围：
+  - 交易员映射多行 → T_CFETS_TRADER_RELATION 当前记录
+  - RDI 文件缺失/导入失败 → T_INIT_TASK 当前导入状态
+"""
 from datetime import date
 
 from yaml import YAMLError
 
 from ai_ops.config import load_config
-from ai_ops.engine.db import query_readonly_snapshot, readonly_sql_preview
+from ai_ops.engine.db import (
+    query_readonly_snapshot,
+    snapshot_failure,
+    snapshot_query_plan,
+    snapshot_result,
+    snapshot_table,
+    snapshot_target,
+)
 
 _RDI_SQL = """
 SELECT id, op_date, category_code, task_id, step_id, task_status, step_status,
        error_msg, last_updated_time
-FROM t_init_task
+FROM {table}
 WHERE op_date = :day AND category_code = :category AND task_id = :task
   AND step_id IN ('0', :step)
 ORDER BY last_updated_time DESC NULLS LAST, id
@@ -17,59 +29,89 @@ LIMIT 21
 """
 _TRADER_SQL = """
 SELECT id, operator_id, cfets_trader, status
-FROM t_cfets_trader_relation
+FROM {table}
 """
 _CHECKS = {
     "iquant_log_bis_trader_relation_multiple_rows": "交易员映射当前记录",
     "iquant_log_bis_rdi_file_missing": "导入任务当前记录",
+    "iquant_log_bis_rdi_table_import_failed": "导入任务当前记录",
 }
 
 
-def check(rule_id, related):
+def check(rule_id, related, *, environment=None, query_database=True):
+    """自动执行 BIS 业务库只读查询，返回 evidence 列表。
+
+    未配置连接时降级为 SQL 预览；缺参数时标注待补充。
+    """
     title = _CHECKS.get(rule_id)
     if not title:
         return []
+
+    # ---- 交易员映射 / RDI 导入 ----
     ev = {"id": "bis_snapshot", "title": title, "kind": "bis_snapshot", "primary": False}
     binds = (related[0].get("query_keys") or {}) if related else {}
-    if rule_id == "iquant_log_bis_rdi_file_missing":
-        sql, params = _RDI_SQL, binds
-    elif binds:
-        sql, params = _trader_query(binds)
-    else:
-        sql, params = "", {}
-    display = {"query": readonly_sql_preview(sql, params)} if sql else {}
+    is_rdi = rule_id in ("iquant_log_bis_rdi_file_missing",
+                         "iquant_log_bis_rdi_table_import_failed")
+    table = "t_init_task" if is_rdi else "t_cfets_trader_relation"
     try:
         cfg = load_config("iquant_bis_db")
     except (OSError, ValueError, YAMLError) as e:
-        ev["r"] = {**display, "status": "error", "error": f"无法读取 BIS 只读连接配置（{type(e).__name__}）。"}
+        ev["r"] = {"status": "error", "error": f"无法读取 BIS 只读连接配置（{type(e).__name__}）。"}
         return [ev]
+    qualified = snapshot_table(cfg, table)
+
+    # 先生成 SQL（即使缺少 binds 也生成预览，方便运维人员看到完整 SQL 结构）
+    if is_rdi:
+        sql, params = _RDI_SQL.format(table=qualified or table), binds
+    elif binds:
+        sql, params = _trader_query(qualified or table, binds)
+    else:
+        # 无 binds 时也生成 SQL 预览，保留占位符
+        sql = _TRADER_SQL.format(table=qualified or table) + "WHERE operator_id = :operator ORDER BY id LIMIT 21"
+        params = {}
+    display = {"title": title, "target": snapshot_target(cfg, qualified or table, environment)}
+    if sql:
+        display["query"] = snapshot_query_plan(sql, params)
     if cfg.get("enabled") is not True:
-        ev["r"] = {**display, "status": "not_configured", "message": "BIS 业务库只读取证尚未启用。"}
+        ev["r"] = {**display, "status": "not_configured",
+                   "message": "BIS 业务库只读取证尚未启用。配置 config/iquant_bis_db.yaml 后可自动查询。"}
         return [ev]
-    if not binds:
-        ev["r"] = {**display, "status": "not_run", "message": "缺少同一请求或任务的日志，无法确定查询范围。"}
+    if not environment or cfg.get("environment") != environment or not qualified:
+        ev["r"] = {**display, "status": "not_configured",
+                   "message": "BIS 只读配置需匹配报错环境和目标 schema。"}
+        return [ev]
+    if not binds or not params or display["query"]["missing"]:
+        ev["r"] = {**display, "status": "not_run",
+                   "message": "缺少同一请求或任务的日志，无法确定查询范围。如能提供 operatorId 或 traderId，可直接执行上方 SQL。"}
+        return [ev]
+    if not query_database:
+        ev["r"] = {**display, "status": "ready", "message": "可查询当前 BIS 记录。"}
         return [ev]
     try:
         cols, rows = query_readonly_snapshot(sql, params, cfg)
-    except Exception:
-        ev["r"] = {**display, "status": "error", "error": "BIS 只读查询失败，请核对连接、表权限和数据库日志。"}
+    except Exception as error:
+        ev["r"] = {**display, **snapshot_failure(error)}
         return [ev]
     message = ("当前条件至少匹配 21 条，显示前 20 条。" if len(rows) > 20
                else f"当前条件匹配 {len(rows)} 条。")
-    if rule_id == "iquant_log_bis_rdi_file_missing" and len(rows) <= 20:
+    if is_rdi and len(rows) <= 20:
         message += _rdi_status(cols, rows, binds["step"])
     values = [[v.isoformat() if isinstance(v, date) else v for v in row] for row in rows[:20]]
-    ev["r"] = {**display, "status": "ok", "cols": cols, "rows": values, "message": message}
+    ev["r"] = {**display, **snapshot_result(rows, 20), "status": "ok",
+               "cols": cols, "rows": values, "message": message}
     return [ev]
 
 
-def _trader_query(binds):
-    # 沿用 BIS 源码的条件顺序：优先 operatorId，其次 traderId。双空参时只做限行核查。
-    if operator := binds["operator"]:
-        return _TRADER_SQL + "WHERE operator_id = :value ORDER BY id LIMIT 21", {"value": operator}
-    if trader := binds["trader"]:
-        return _TRADER_SQL + "WHERE cfets_trader = :value ORDER BY id LIMIT 21", {"value": trader}
-    return _TRADER_SQL + "ORDER BY id LIMIT 21", {}
+def _trader_query(table, binds):
+    sql = _TRADER_SQL.format(table=table)
+    if binds.get("operator") and binds.get("trader"):
+        return (sql + "WHERE operator_id = :operator AND cfets_trader = :trader ORDER BY id LIMIT 21",
+                {"operator": binds["operator"], "trader": binds["trader"]})
+    if operator := binds.get("operator"):
+        return sql + "WHERE operator_id = :value ORDER BY id LIMIT 21", {"value": operator}
+    if trader := binds.get("trader"):
+        return sql + "WHERE cfets_trader = :value ORDER BY id LIMIT 21", {"value": trader}
+    return "", {}
 
 
 def _rdi_status(cols, rows, step):

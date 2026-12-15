@@ -7,6 +7,8 @@ id: rb_iquant_log_swap_xxl_registry_timeout
 title: swap 调度执行器注册连接超时
 steps: []
 finding:
+  source_refs:
+    - "ceres_swap @ f33eccf9163c · XXLJobConfig.java:15, 39"
   pending:
     - "核对执行器生效的调度中心地址、监听状态和故障窗口。"
   recovery:

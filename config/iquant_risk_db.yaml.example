@@ -1,8 +1,0 @@
-# BIS 缺参查证使用的风控业务库连接，账号只需 RISK_RESULT 的 SELECT 权限。
-# 也可通过 AIOPS_IQUANT_RISK_DB_* 配置，默认关闭。
-enabled: false
-host: ""
-port: 15400
-database: ""
-user: ""
-password: ""

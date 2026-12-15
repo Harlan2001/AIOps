@@ -7,6 +7,8 @@ id: rb_iquant_log_front_quote_multiple_rows
 title: fiims-front 行情汇总查询返回多行
 steps: []
 finding:
+  source_refs:
+    - "fiims_front @ 46dfe7f525ba · AutoSampleBondSummaryQuotesServiceImpl.java:50–85 · OriginalQuotationDataListener.java:81–109"
   pending:
     - "核对债券代码、处理日期、Mapper 入参与汇总记录。"
   recovery:

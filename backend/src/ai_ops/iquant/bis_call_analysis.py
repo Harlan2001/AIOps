@@ -76,7 +76,7 @@ def _risk_request(rows, incident):
     end, end_source = ends[0]
     req = _json_payload(start["message"], ":Request Args   :")
     res = _json_payload(end["message"], ":Response Args  :")
-    return start, start_source, end_source, req, res
+    return start, start_source, end, end_source, req, res
 
 
 def _gateway_request(rows, incident):
@@ -122,7 +122,7 @@ def _feign_outbound(rows, incident):
                 and (request := _FEIGN_GET.search(row["message"]))):
             value = read_query_parameter(request[1])
             if value["state"] != "unknown":
-                matched.append({**value, "source": source})
+                matched.append({**value, "source": source, "time": row["time"]})
     return matched[0] if len(matched) == 1 else None
 
 
@@ -182,13 +182,14 @@ def analyze(incident, confirmed_source):
     risk = _risk_request(risk_rows, incident)
 
     calls = [gateway] if gateway else []
+    timeline = [{**gateway, "phase": "网关外层响应"}] if gateway else []
     findings = []
     summary, candidates = None, []
     risk_response_source = ""
     retest_query = None
     outbound = _feign_outbound(risk_rows, incident)
     if risk:
-        begin, start_ref, end_ref, req, res = risk
+        begin, start_ref, end, end_ref, req, res = risk
         paging = req[0] if isinstance(req, list) and req and isinstance(req[0], dict) else {}
         retest_query = _retest_query(paging, start_ref)
         detail = (f"第 {retest_query['page']} 页，每页 {retest_query['page_size']} 条"
@@ -196,6 +197,12 @@ def analyze(incident, confirmed_source):
         calls.append({"service": "fiims-risk", "request": f"POST {_RISK_PATH}",
                       "time": begin["time"], "source": start_ref, "detail": detail})
         summary, candidates = _summarize_risk_response(res)
+        timeline.extend([
+            {**calls[-1], "phase": "风控收到列表请求"},
+            {"service": "fiims-risk", "request": f"POST {_RISK_PATH}",
+             "time": end["time"], "source": end_ref, "phase": "风控记录列表回包",
+             "detail": f"回包包含 {summary['count']} 条记录" if summary else "已找到回包日志"},
+        ])
         if summary:
             risk_response_source = end_ref
             findings.append({
@@ -206,6 +213,7 @@ def analyze(incident, confirmed_source):
             })
     calls.append({"service": "bis", "request": f"GET {BIS_PATH}", "time": incident["time"],
                   "source": confirmed_source, "detail": "Spring MVC 绑定请求参数时报告缺少 instId"})
+    timeline.append({**calls[-1], "phase": "BIS 拒绝机构查询"})
     if risk:
         findings.append({
             "status": "inferred", "title": "优先排查风控列表补机构简称的调用",
@@ -221,6 +229,9 @@ def analyze(incident, confirmed_source):
             "source": risk_file,
         })
     if outbound:
+        timeline.append({"service": "fiims-risk", "request": f"GET {BIS_PATH}", "time": outbound["time"],
+                         "source": outbound["source"], "phase": "风控发送 BIS 子调用",
+                         "detail": "已匹配同一子调用的 Feign 出站日志"})
         findings.append({
             "status": "observed", "title": "找到同一子调用的 Feign 出站日志",
             "detail": "已找到 fiims-risk 调用 BIS 的出站记录，可执行取证核对实际的 instId 参数。",
@@ -237,7 +248,8 @@ def analyze(incident, confirmed_source):
         "error_time": incident["time"], "span": incident["span"],
         "impact": (f"外层风控请求返回 HTTP {gateway['http_status']}，内层 BIS 机构查询失败。页面影响待核实。"
                    if gateway else "BIS 机构查询失败，外层业务入口和影响范围待核实。"),
-        "calls": calls, "findings": findings, "candidates": candidates, "risk_response": summary,
+        "calls": calls, "timeline": sorted(timeline, key=_timestamp),
+        "findings": findings, "candidates": candidates, "risk_response": summary,
         "native_outbound": outbound, "retest_query": retest_query, "risk_response_source": risk_response_source,
         "risk_archive": risk_file, "gateway_archive": gateway_file,
         "actions": [
