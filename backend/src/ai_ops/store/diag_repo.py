@@ -16,6 +16,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from ..config import load_config
+from ..platforms import METAL_HISTORY_SOURCES
 from . import connection
 
 DEFAULT_TABLE = "aiops_diag_log"
@@ -70,6 +71,34 @@ def _realtime_cond():
             "OR (SUBSTR(source, 1, 7) = 'iquant_' AND trigger_type = 'scheduled'))")
 
 
+# iQuant 技术日志在原始规则结果中归为 other。展示分类只用于读侧，不改历史快照。
+_CATEGORY = (
+    "CASE WHEN diag_class = 'ora' OR source = 'iquant_log' "
+    "OR SUBSTR(source, 1, 11) = 'iquant_log_' THEN 'technical' "
+    "ELSE COALESCE(NULLIF(diag_class, ''), 'unknown') END"
+)
+
+
+def monitor_summary(business_date, line, table=None):
+    """一次聚合读取当天实时异常，筛选条件和列表共用。"""
+    where = [_realtime_cond(), _anomaly_cond(), "business_date = :day"]
+    scope = line_filter_cond(line)
+    if scope:
+        where.append(scope)
+    _, rows = connection.execute_select(
+        f"SELECT {_CATEGORY}, diag_status, COUNT(*) FROM {table or load_table()} "
+        f"WHERE {' AND '.join(where)} GROUP BY {_CATEGORY}, diag_status",
+        {"day": business_date})
+    summary = dict(total=0, biz=0, technical=0, failed=0)
+    for category, status, count in rows:
+        summary["total"] += int(count)
+        if category in ("biz", "technical"):
+            summary[category] += int(count)
+        if status == "error":
+            summary["failed"] += int(count)
+    return summary
+
+
 # ---- 业务条线（一级分类）：按来源归属 ----
 # 贵金属（Dimple）：7 个历史来源 + 所有 dimple_ 前缀实时来源；
 # 固收（iQuant）：所有 iquant_ 前缀实时来源。
@@ -80,16 +109,11 @@ LINE_METAL = "metal"
 LINE_FICC = "ficc"
 VALID_LINES = (LINE_ALL, LINE_METAL, LINE_FICC)
 
-METAL_HISTORY_SOURCES = (
-    "ftr_err", "quote_err", "alarm", "quote_alarm",
-    "rule_alarm", "data_check", "flow_control",
-)
-
 
 def line_filter_cond(line):
     """返回业务条线对应的 SQL 片段；all/空/未知返回 None（不加过滤）。"""
     if line == LINE_METAL:
-        in_list = ", ".join("'%s'" % s for s in METAL_HISTORY_SOURCES)
+        in_list = ", ".join("'%s'" % s for s in (*METAL_HISTORY_SOURCES, "manual_dimple"))
         return ("(SUBSTR(source, 1, 7) = 'dimple_' OR source IN (%s))"
                 % in_list)
     if line == LINE_FICC:
@@ -244,7 +268,8 @@ def _rows_to_dicts(cols, rows):
 def list_logs(table=None, source=None, diag_class=None, diag_type=None,
               annot_status=None, start_date=None, end_date=None,
               offset=0, limit=50, exclude_business=False, dimple_only=False,
-              realtime_only=False, line=None):
+              realtime_only=False, line=None, category=None, diag_status=None,
+              escalated=None, missing_type=False):
     """按条件分页查询历史诊断（按业务日期倒序，最新在前），返回 {total, items}。
 
     exclude_business=True：叠加"仅真实异常"过滤，排除业务数据与未超限记录。
@@ -275,7 +300,15 @@ def list_logs(table=None, source=None, diag_class=None, diag_type=None,
         add("source = :%s", "source", source)
     if diag_class:
         add("diag_class = :%s", "diag_class", diag_class)
-    if diag_type:
+    if category:
+        add(f"({_CATEGORY}) = :%s", "category", category)
+    if diag_status:
+        add("diag_status = :%s", "diag_status", diag_status)
+    if escalated is not None:
+        where.append("escalated = TRUE" if escalated else "escalated = FALSE")
+    if missing_type:
+        where.append("(diag_type IS NULL OR diag_type = '')")
+    elif diag_type:
         add("diag_type = :%s", "diag_type", diag_type)
     if annot_status:
         add("annot_status = :%s", "annot_status", annot_status)
@@ -330,7 +363,8 @@ def update_annotation(log_id, annot_status, correct_answer, annotator, table=Non
     return connection.execute_write(sql, params, table)
 
 
-def stats(table=None, start_date=None, end_date=None, top_n=10, line=None):
+def stats(table=None, start_date=None, end_date=None, top_n=10, line=None,
+          breakdown=False):
     """聚合统计：总量、按日趋势、高频类型 TOP、分类分布、升级/异常率、标注量。
 
     所有查询在同一连接的只读事务中执行，保证各口径属于同一快照，
@@ -382,6 +416,8 @@ def stats(table=None, start_date=None, end_date=None, top_n=10, line=None):
         count_sql("diag_status = 'error'"),
         count_sql("annot_status IS NOT NULL"),
     ]
+    if breakdown:
+        queries.extend([group_sql("source", "cnt DESC"), group_sql(_CATEGORY, "cnt DESC")])
     results = connection.read_only_snapshot(queries)
 
     def groups(idx):
@@ -396,6 +432,7 @@ def stats(table=None, start_date=None, end_date=None, top_n=10, line=None):
         "by_date": groups(1),
         "top_types": groups(2),
         "by_class": groups(3),
+        **({"by_source": groups(7), "by_category": groups(8)} if breakdown else {}),
         "escalated": escalated,
         "abnormal": abnormal,
         # 同一快照下 abnormal <= total，比率不会超过 1；total=0 时归零。

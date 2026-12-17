@@ -116,6 +116,37 @@ def test_get_log_found_and_missing(fake):
     assert diag_repo.get_log(999) is None
 
 
+def test_monitor_and_overview_drilldown(monkeypatch):
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE logs (" + ", ".join(diag_repo._LIST_COLS) + ")")
+    db.executemany(
+        "INSERT INTO logs (source, trigger_type, diag_class, diag_status, "
+        "business_date, escalated) VALUES (?, ?, ?, ?, '20261217', ?)",
+        [("iquant_log_bis", "scheduled", "other", "error", 0),
+         ("iquant_day_abnormal_event", "scheduled", "biz", "success", 1),
+         ("iquant_manual", "manual", "biz", "success", 0),
+         ("dimple_alarm_note", "scheduled", "biz", "success", 0),
+         ("dimple_member_hold", "scheduled", "other", "success", 0)])
+
+    def select(sql, params):
+        cursor = db.execute(sql, params)
+        return [col[0] for col in cursor.description], cursor.fetchall()
+
+    monkeypatch.setattr(connection, "execute_select", select)
+    monkeypatch.setattr(connection, "read_only_snapshot", lambda queries: [
+        select(sql, params) for sql, params in queries])
+    assert diag_repo.monitor_summary("20261217", "ficc", "logs") == {
+        "total": 2, "biz": 1, "technical": 1, "failed": 1}
+    assert diag_repo.monitor_summary("20261217", "metal", "logs")["total"] == 1
+    assert diag_repo.list_logs("logs", line="ficc", realtime_only=True, category="technical",
+                               diag_status="error", missing_type=True)["total"] == 1
+    stats = diag_repo.stats("logs", line="ficc", breakdown=True)
+    assert stats["total"] == sum(r["count"] for r in stats["by_source"]) == 3
+    assert stats["by_category"][0] == {"key": "biz", "count": 2}
+    assert diag_repo.list_logs("logs", line="ficc", escalated=True)["total"] == stats["escalated"] == 1
+    db.close()
+
+
 def test_stats_zero_total(monkeypatch):
     monkeypatch.setattr(connection, "read_only_snapshot", lambda q: [
         (["cnt"], [[0]]), (["grp", "cnt"], []), (["grp", "cnt"], []),

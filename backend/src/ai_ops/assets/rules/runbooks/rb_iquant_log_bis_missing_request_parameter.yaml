@@ -1,5 +1,11 @@
-# 现场样本为 GET /v1/inst/bank_party_info/query。ceres_bis @ 2dfdafc92489，
-# IUserInfoRestful.java:50-51 和 UserInfoController.java:265-267 声明 instId 必填。
+# 现场样本为 GET /v1/inst/bank_party_info/query。
+# ceres_bis @ 2dfdafc92489
+# 入口：UserInfoController.java:265-267（@RequestParam("instId")，required 默认 true）
+# SDK 声明：IUserInfoRestful.java:50-51
+# Facade：CfetsTraderRelationFacadeImpl.java:370-386（queryBankPartyInfoVOByInstId，查 T_BANK_PARTY_INFO）
+#   注意：Facade 第 373 行有 StringUtils.isEmpty(instId) 空值保护，但 Spring MVC 参数解析先拦截，
+#   required=true 时缺参直接抛异常，根本到不了 Facade 的空值保护。
+# 表：T_BANK_PARTY_INFO · 字段 ID / PARTY_ID / INST_ID / FULL_NAME / ABBR_NAME
 id: rb_iquant_log_bis_missing_request_parameter
 title: bis 请求缺少必填参数
 extra_params:
@@ -14,15 +20,62 @@ extra_params:
     evidence_label: 失败位置
 steps: []
 finding:
-  source_refs:
-    - "ceres_bis @ 2dfdafc92489 · UserInfoController.java:265–267 · IUserInfoRestful.java:50–51"
   requires: [missing_field]
+  source_refs:
+    - "ceres_bis @ 2dfdafc92489 · UserInfoController.java:265-267（/bank_party_info/query，instId 必填）"
+    - "ceres_bis @ 2dfdafc92489 · IUserInfoRestful.java:50-51（SDK 接口声明）"
+    - "ceres_bis @ 2dfdafc92489 · CfetsTraderRelationFacadeImpl.java:370-386（查 T_BANK_PARTY_INFO）"
+    - "表 T_BANK_PARTY_INFO · 字段 ID / PARTY_ID / INST_ID / FULL_NAME / ABBR_NAME"
+  # 直接原因：Spring MVC 参数解析阶段拦截，三种可能
+  cause_branches:
+    - id: A
+      name: 调用方未传该参数
+      condition: "调用方构造请求时根本没带 instId 参数"
+      source_logic: |
+        @RequestParam(value="instId") 未设 required=false，默认 required=true。
+        Spring MVC 的 RequestParamMethodArgumentResolver 在参数解析阶段校验，
+        请求中无该参数时直接抛 MissingServletRequestParameterException，不进入 Controller 方法体。
+        Facade 第 373 行的 StringUtils.isEmpty 保护此时未执行。
+    - id: B
+      name: 网关或转发层丢参
+      condition: "调用方传了 instId，但经网关/Feign 转发后参数丢失"
+      source_logic: |
+        请求经 ks-gateway 或 Feign 转发到 bis 时，query string 中的 instId 可能被剥离。
+        需对比网关访问日志（有 instId）与 bis 入站请求（无 instId）确认丢参环节。
+    - id: C
+      name: 参数名不匹配
+      condition: "调用方传了参数但名称不是 instId（如 inst_id、INST_ID）"
+      source_logic: |
+        @RequestParam(value="instId") 严格区分大小写和名称。
+        传 inst_id 或 INST_ID 均不匹配，Spring MVC 视为未传。
+  # 缺参是纯参数校验问题，不直接查库；但可查 T_BANK_PARTY_INFO 确认 instId 对应的机构是否存在
+  queries:
+    - id: 1
+      title: 确认 instId 对应的机构记录是否存在
+      purpose: 若调用方传了 instId 但仍报缺参（原因 B/C），核对 instId 值在机构表里是否存在
+      readonly: true
+      sql: |
+        SELECT ID, PARTY_ID, INST_ID, FULL_NAME, ABBR_NAME
+        FROM T_BANK_PARTY_INFO
+        WHERE INST_ID = :instId
+      params_hint:
+        instId: "从同链路网关访问日志或调用方出站请求的 query string 提取"
+      interpretation:
+        returned_0: "instId 在机构表不存在 → 调用方传了错误值，需核对机构码来源"
+        returned_1: "机构记录正常，报错纯因参数未传到 bis（原因 A 或 B），修调用方/网关"
   pending:
-    - "核对 {missing_field} 对应的来源记录和调用方出站请求。相同链路只表明请求相关，直接调用关系以出站记录为准。"
+    - "从同链路网关访问日志提取报错请求的完整 query string，确认 instId 是否在请求中"
+    - "对比网关日志（出站）与 bis 入站请求，定位参数在哪一环节丢失"
   recovery:
-    - "在获准环境从原业务入口重发带有效 {missing_field} 的请求，核对业务响应及新链路上的参数解析结果。"
+    - "原因 A（调用方未传）：修调用方代码，构造请求时必须带 instId；或在调用前校验非空"
+    - "原因 B（网关丢参）：查 ks-gateway 路由配置，确认 query string 透传规则；修转发逻辑"
+    - "原因 C（参数名不匹配）：调用方参数名必须严格为 instId，不能用 inst_id 或 INST_ID"
+    - "验证：修复后用同一链路重放 /v1/inst/bank_party_info/query?instId=<值>，确认返回机构信息"
 default:
-  root: "bis 请求缺少必填参数 {missing_field}，在 Spring MVC 参数解析阶段失败。"
+  root: "bis 请求缺少必填参数 {missing_field}，在 Spring MVC 参数解析阶段失败（RequestParamMethodArgumentResolver）。此时 Controller 方法体未执行，Facade 的空值保护未触发。"
   action:
-    - "待核对调用方与原始请求。用日志中的请求路径和链路标识查网关请求及调用方出站记录，确认参数是在发送前缺失，还是在转发过程中丢失。首行缺失时补齐 ERROR 首行。"
-    - "对照请求路径对应的接口定义，确认 {missing_field} 的参数位置与取值来源，修正构造请求或转发参数的代码。"
+    - "【定位丢参环节】从同链路网关访问日志提取报错请求的 query string，确认 {missing_field} 是否在出站请求中。"
+    - "【原因 A】调用方没传：修调用方代码，构造请求时带 {missing_field} 并在调用前校验非空。"
+    - "【原因 B】网关丢参：对比网关出站与 bis 入站请求，查 ks-gateway query string 透传规则。"
+    - "【原因 C】参数名不匹配：调用方参数名必须严格为 {missing_field}（区分大小写）。"
+    - "【验证】修复后重放 /v1/inst/bank_party_info/query?{missing_field}=<值>，确认返回机构信息。"

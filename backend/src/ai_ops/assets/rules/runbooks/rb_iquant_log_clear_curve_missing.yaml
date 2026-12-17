@@ -1,21 +1,86 @@
 # 55 环境 runtime.log，2026-12-02 00:30:00.961 +0800。
 # DailyDVServiceImpl 178：债券指标计算调用kslib出错-e；AppException: 曲线不存在，请先构建曲线。
 # 源码：fiims_clear dev-2.0.0 @ 62702f903470。
-# clear-service/src/main/java/com/kingstar/ceres/clear/service/impl/DailyDVServiceImpl.java:103-106、143-182。
-# kslib 内部曲线选择逻辑未随源码交付；部署构件 commit 尚未独立核对。
+# DailyDVServiceImpl.java:100-182（generateDailyDV，逐券计算每日指标）
+#   - 162: judgeBuildCurve（浮息债才调，按 interestIndex 取曲线）
+#   - 173: bondIndicatorsCalc.calcByCleanPriceWithDV01（kslib 计算，曲线不存在时抛异常）
+#   - 178: log.error("债券指标计算调用kslib出错-e", e)（捕获后继续下一券，不中断整批）
+# judgeBuildCurve:791-800（从 Redis SERIALIZATE_CURVE 取曲线，取不到调 rdiInfoInitFeign.buildCurve 远程构建）
+# 表：BOND_DAILY_INDICATOR · 字段 INDI_ID / BOND_CODE / CALC_DATE / CLEAN_PRICE
+# 注意：kslib 内部曲线选择逻辑未随源码交付；曲线存储在 Redis（SERIALIZATE_CURVE hash），非数据库表。
 id: rb_iquant_log_clear_curve_missing
 title: fiims-clear 债券日度指标计算缺少曲线
 steps: []
 finding:
   source_refs:
-    - "fiims_clear @ 62702f903470 · DailyDVServiceImpl.java:103–106, 143–182"
+    - "fiims_clear @ 62702f903470 · DailyDVServiceImpl.java:100-182（generateDailyDV）"
+    - "fiims_clear @ 62702f903470 · DailyDVServiceImpl.java:162（judgeBuildCurve，浮息债曲线加载）"
+    - "fiims_clear @ 62702f903470 · DailyDVServiceImpl.java:173-178（calcByCleanPriceWithDV01，kslib 抛异常）"
+    - "表 BOND_DAILY_INDICATOR · 字段 INDI_ID / BOND_CODE / CALC_DATE / CLEAN_PRICE"
+  # 直接原因：浮息债计算时，kslib 内部找不到曲线。曲线来源是 Redis，不是数据库。
+  cause_branches:
+    - id: A
+      name: 曲线未构建（Redis 中不存在该日曲线）
+      condition: "Redis SERIALIZATE_CURVE hash 中无 curveName+date 对应的序列化曲线"
+      source_logic: |
+        judgeBuildCurve 第 791 行：redisTemplate.opsForHash().get(SERIALIZATE_CURVE, curveName + date)
+        返回 null 时调 rdiInfoInitFeign.buildCurve 远程构建（第 797 行）。
+        若远程构建也失败（第 799 行 catch），曲线仍不存在，kslib 计算时抛"曲线不存在"。
+    - id: B
+      name: interestIndex 到 curveName 的映射缺失
+      condition: "债券的 interestIndex（利率基准）无法映射到有效曲线名"
+      source_logic: |
+        judgeBuildCurve 第 790 行：dataUtil.getRelatedCurveByIndexName(interestIndex) 将利率基准名转为曲线名。
+        若映射配置缺失或 interestIndex 为空，curveName 为空或无效，Redis 取不到对应曲线。
+    - id: C
+      name: 计算日期与曲线日期不匹配
+      condition: "曲线存在但日期与本次计算日期 date 不一致"
+      source_logic: |
+        Redis key 为 curveName + date（第 791 行），date 来自 generateDailyDV 入参。
+        若曲线按其他日期构建（如前一交易日），本次 date 取不到。
+  # 曲线在 Redis，不在数据库；SQL 查的是债券基础信息和已生成的指标，用于定位受影响范围
+  queries:
+    - id: 1
+      title: 确认报错债券的利率基准（interestIndex）
+      purpose: 查债券基础信息，确认报错债券的 interestIndex 是否配置、映射到哪条曲线
+      readonly: true
+      sql: |
+        SELECT BOND_CODE, BOND_INFO_ID, BOND_SHORT_NAME, COUPON_RATE_TYPE, INTEREST_INDEX
+        FROM BOND_BASIS_INFO
+        WHERE BOND_CODE = :bondCode
+      params_hint:
+        bondCode: "从报错前同线程 INFO 日志'开始计算bondCode=...的债券每日指标'提取"
+      interpretation:
+        returned_0: "债券基础信息不存在，核对债券代码是否正确"
+        returned_1: "确认 COUPON_RATE_TYPE 是否为浮息债（FLOAT），INTEREST_INDEX 是否有值（原因 B 判定）"
+    - id: 2
+      title: 确认该计算日已生成的指标（受影响范围）
+      purpose: 查 BOND_DAILY_INDICATOR 确认该日期哪些债券指标未生成（报错被跳过）
+      readonly: true
+      depends_on: [1]
+      sql: |
+        SELECT BOND_CODE, CALC_DATE, CLEAN_PRICE
+        FROM BOND_DAILY_INDICATOR
+        WHERE CALC_DATE = :calcDate
+        ORDER BY BOND_CODE
+      params_hint:
+        calcDate: "报错日志的日期（generateDailyDV 入参 date，8位数字如 20261202）"
+      interpretation:
+        note: "对比当日应计算的债券清单（SQL ① 的 queryAllTradeBond 结果）与已生成指标，缺失的即为受影响债券"
   pending:
-    - "用计算日期和债券代码核对实际选择的曲线标识、曲线日期以及构建结果。"
+    - "从报错前同线程 INFO 日志提取 bondCode（'开始计算bondCode=...的债券每日指标'）和计算日期 date"
+    - "跑 SQL ① 确认债券的 INTEREST_INDEX 是否有值（原因 B）"
+    - "核对 Redis SERIALIZATE_CURVE hash 中是否存在 curveName+date（原因 A，需运维有 Redis 访问权限）"
   recovery:
-    - "复测受影响的债券，确认该日期的指标成功生成，并检查同日已有指标的覆盖情况。"
+    - "原因 A（曲线未构建）：触发 rdiInfoInitFeign.buildCurve 重新构建该日曲线，或联系曲线构建服务（rdi）运维确认构建任务状态"
+    - "原因 B（映射缺失）：补配 interestIndex 到 curveName 的映射配置，确认债券基础信息 INTEREST_INDEX 字段有值"
+    - "原因 C（日期不匹配）：确认 generateDailyDV 入参 date 是否为正确计算日期，核对曲线构建任务的日期参数"
+    - "验证：曲线补齐后，对受影响债券跑单券计算流程（updateBondDaily），确认 BOND_DAILY_INDICATOR 写入成功"
 default:
-  root: "债券日度指标处理调用 kslib 时，收到了“曲线不存在，请先构建曲线”的错误。代码捕获该条失败后继续处理后续债券，需要按计算日期和债券核对曲线以及指标覆盖情况。"
+  root: "债券日度指标处理调用 kslib（calcByCleanPriceWithDV01）时，收到了'曲线不存在，请先构建曲线'的错误。代码在第 178 行捕获该条失败后继续处理后续债券（不中断整批），需按计算日期和债券核对曲线加载状态。曲线存储在 Redis（SERIALIZATE_CURVE），非数据库表。"
   action:
-    - "按同线程向前查找 dailyDv01 生成日期和报错前最近的开始计算日志，确认计算日期、债券及受影响范围。"
-    - "按该债券的实际计算配置核对目标曲线标识、日期和曲线构建任务结果。补齐已确认缺失的曲线后，先检查能否通过既有单券流程验证。"
-    - "如需整批补跑，先记录该日期现有指标结果和恢复方式。源码会先删除该计算日期的指标记录，再逐券写入。"
+    - "【定位债券】从报错前同线程 INFO 日志'开始计算bondCode=...的债券每日指标'提取 bondCode 和计算日期 date。"
+    - "【跑 SQL ①】查 BOND_BASIS_INFO 确认 INTEREST_INDEX 是否有值、COUPON_RATE_TYPE 是否为浮息债（仅浮息债走 judgeBuildCurve）。"
+    - "【原因 A】核对 Redis SERIALIZATE_CURVE 中 curveName+date 是否存在；不存在则触发 rdiInfoInitFeign.buildCurve 重新构建。"
+    - "【原因 B】INTEREST_INDEX 为空或映射缺失：补配债券基础信息的利率基准字段和映射配置。"
+    - "【验证】曲线补齐后对受影响债券跑单券计算，确认 BOND_DAILY_INDICATOR 写入成功；跑 SQL ② 核对当日指标覆盖情况。"

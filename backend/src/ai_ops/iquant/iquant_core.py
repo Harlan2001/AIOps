@@ -84,7 +84,7 @@ class Investigation:
         self.status = "partial"
         self.title = diagnostic["type"]["title"]
         self.detail = "已确认异常发生的位置。"
-        self.team = f"{CORE_SERVICES[anchor['service']]} 运维"
+        self.team = f"{CORE_SERVICES.get(anchor['service'], anchor['service'])} 运维"
         self.facts = {}
         self.points = []
         finding = diagnostic.get("finding", {})
@@ -376,17 +376,27 @@ def _rdi(report, config, window, rule, *, file_entry=None):
     report.fact("业务日期", day)
     report.fact("已记录的文件路径", path)
     other_service = "rdi" if anchor["service"] == "bis" else "bis"
+    related_count = 0
     if file and day:
         for log in archived_files(config, other_service, file):
-            related = next((row for row in log.entries(other_service)
-                            if row["env"] == anchor["env"] and row["level"] == "ERROR"
-                            and _file_keys(row.body)[1:] == (file, day)), None)
-            if related:
-                report.point("同业务日同文件的下游或上游错误", related, f"{other_service} · {file}")
-                break
+            for related in log.entries(other_service):
+                if (related["env"] != anchor["env"] or related["level"] != "ERROR"
+                        or _file_keys(related.body)[1:] != (file, day)):
+                    continue
+                related_count += 1
+                if related_count <= 3:
+                    report.point("同业务日同文件的下游或上游错误", related, f"{other_service} · {file}")
     report.action = "按业务日和完整文件名核对生成、投递、下载和导入结果。"
     report.pending = ["需要原文件投递或下载回执，以及对应 BIS 导入任务的最终结果。"]
     report.recovery = ["核对业务日对应 ZIP 已成功下载，再验证 BIS 对应步骤和任务最终状态。"]
+    if related_count:
+        report.fact("同日同文件跨服务错误行数", str(related_count))
+        report.pending.append("同日同名文件可能经历多次重试。需用执行批次和时间核对上下游是否属于同一次传输。")
+    if rule == "bis_rdi_file_missing":
+        report.action = "先查同批 RDI 下载完成记录。已下载则核对交接目录和 BIS 读取路径，未完成则查投递回执、远端路径和认证结果。"
+    elif rule == "rdi_ftp_remote_missing":
+        report.action = "对照计划截止时间、投递清单与远端目录。检查文件是否迟到、路径是否正确，再核对同批下载重试。"
+    report.recovery.append("核对目标表的数据日期和应到记录，再从下游使用方验证读取结果。任务成功不能单独证明恢复。")
 
 
 def _bis(report, config, rule, rule_id):
@@ -442,7 +452,7 @@ def _bis(report, config, rule, rule_id):
         if related:
             report.status = "observed"
             report.detail = "已关联导入步骤和任务。日志中的任务状态更新请求需要与最终落库结果核对。"
-            report.action = "按已提取的业务日、类别、任务和步骤核对任务最终状态，并查同日文件投递结果。"
+            report.action += " 按已提取的业务日、类别、任务和步骤核对最终状态与重试时间。"
 
 
 def _context(report, window):

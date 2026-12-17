@@ -1,12 +1,41 @@
+# iQuant 技术报错 runbook：发起下游请求时缺少用户上下文
 id: rb_iquant_log_outbound_user_context_missing
 title: 发起下游请求时缺少用户上下文
 steps: []
 finding:
+  source_refs:
+    - "通用上下文异常：RestTemplate/Feign 拦截器未取得当前用户身份"
+  impact: "下游可能无法识别调用身份，导致鉴权失败或操作无法归属。需确认下游请求是否实际发出及返回状态。"
+  cause_branches:
+    - id: A
+      name: 异步线程/定时任务未传播上下文
+      condition: "调用发生在异步线程或定时任务中"
+      source_logic: "ThreadLocal 上下文在异步线程切换时未传递，@Async/线程池/定时任务中取不到登录用户"
+      entry_evidence: "堆栈指向 @Async/线程池/定时任务方法"
+    - id: B
+      name: 登录会话未建立或已过期
+      condition: "调用发生在交互请求中，但用户未登录"
+      source_logic: "RestTemplate 拦截器从 SecurityContext/Header 取用户，但会话未建立或已过期"
+      entry_evidence: "堆栈指向交互请求 Controller，但 SecurityContext 为空"
+    - id: C
+      name: 拦截器配置遗漏或 Header 未透传
+      condition: "网关/转发层未透传用户 Header"
+      source_logic: "网关或 Feign 拦截器未配置用户 Header 透传，下游拦截器取不到"
+      entry_evidence: "网关访问日志有用户 Header，但下游请求无"
   pending:
-    - "核对下游请求是否实际发出、返回状态和受影响操作。"
+    - "第一步：沿堆栈确认调用发生在交互请求还是异步/定时任务（区分原因 A/B）"
+    - "第二步：核对拦截器配置和 Header 透传（原因 C）"
   recovery:
-    - "复测原业务入口，确认调用取得预期用户或系统身份，下游返回符合预期。"
+    - "原因 A：异步/定时任务显式设置上下文（TaskDecorator 或手动 set），或用系统身份"
+    - "原因 B：确认会话状态，过期则重新登录；或该接口改为允许匿名"
+    - "原因 C：配置网关/Feign 拦截器透传用户 Header"
+    - "验证：复测原业务入口，确认下游请求携带正确身份"
 default:
-  root: "应用发起下游请求时，RestTemplate 拦截器未取得当前用户上下文。"
+  root: "应用发起下游请求时，RestTemplate/Feign 拦截器未取得当前用户上下文。直接原因：① 异步线程/定时任务未传播上下文；② 会话未建立或过期；③ 拦截器配置遗漏或 Header 未透传。"
   action:
-    - "沿链路核对调用是在登录请求、异步线程还是定时任务中执行，检查该入口应使用的身份及上下文传播。"
+    - "【第一步·定位】沿堆栈确认调用场景：异步/定时任务→原因 A；交互请求→原因 B。"
+    - "【第二步·判因】异步场景→原因 A；会话空→原因 B；Header 未透传→原因 C。"
+    - "【原因 A】显式设置上下文或用系统身份。"
+    - "【原因 B】确认会话状态，重新登录或允许匿名。"
+    - "【原因 C】配置 Header 透传。"
+    - "【验证】复测原业务入口，确认下游请求携带正确身份。"

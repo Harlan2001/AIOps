@@ -161,7 +161,7 @@ iQuant 除 bis 外还有三个交易核心服务，各带 Spring Boot Actuator�
 
 ### 4.3 配置（已有，无需改动）
 
-当前 [iquant_preopen.yaml.example](../config/iquant_preopen.yaml.example) 中的 targets 已覆盖全部四个服务，维度二直接复用。
+当前 [iquant_preopen.yaml.example](../../../config/iquant_preopen.yaml.example) 中的 targets 已覆盖全部四个服务，维度二直接复用。
 ---
 
 ## 5. 维度三：交易通道检查（本方案重点）
@@ -229,7 +229,7 @@ iQuant 系统对接三个交易市场，对应三条相互独立的交易通道�
 
 **数据源**：各通道前置机/网关的运行时日志（由现有 `iquant_log` 采集体系通过 SFTP 拉取）。
 
-**采集方式**：在现有技术报错日志采集通道（[iquant_log.yaml.example](../config/iquant_log.yaml.example)）上扩展，新增对前置机/网关 `runtime.log` / `application.log` 的 **INFO 级别** session 连接成功日志的采集（当前仅采集 ERROR 级别）。
+**采集方式**：在现有技术报错日志采集通道（[iquant_log.yaml.example](../../../config/iquant_log.yaml.example)）上扩展，新增对前置机/网关 `runtime.log` / `application.log` 的 **INFO 级别** session 连接成功日志的采集（当前仅采集 ERROR 级别）。
 
 **关键日志匹配模式**（以各通道实际日志格式为准，以下为候选）：
 

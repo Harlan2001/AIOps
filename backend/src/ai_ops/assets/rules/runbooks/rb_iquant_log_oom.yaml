@@ -2,9 +2,41 @@
 id: rb_iquant_log_oom
 title: 应用内存溢出
 steps: []
+finding:
+  source_refs:
+    - "通用 JVM 异常：java.lang.OutOfMemoryError（堆/元空间/GC overhead）"
+  impact: "严重：服务进程可能被 JVM 终止或进入不健康状态，影响该实例所有请求。需尽快处理，其他实例需确认是否同样风险。"
+  cause_branches:
+    - id: A
+      name: 大批量数据一次性加载
+      condition: "堆栈或日志指向大批量查询/导出/计算"
+      source_logic: "业务代码一次性查全表或大批量数据加载到内存（如 list() 不分页、Excel 导出全量），堆内存耗尽"
+      entry_evidence: "报错前日志有大批量查询或导出操作；堆栈指向 ResultSet 处理或集合 add"
+    - id: B
+      name: 内存泄漏
+      condition: "服务长时间运行后 OOM，重启后恢复"
+      source_logic: "静态集合/缓存未清理、ThreadLocal 未移除、连接未关闭，对象长期持有无法 GC"
+      entry_evidence: "服务运行多天后才 OOM，重启后正常；堆转储显示某类对象异常多"
+    - id: C
+      name: 堆/元空间配置不足
+      condition: "正常业务量下也 OOM，或元空间溢出"
+      source_logic: "JVM -Xmx/-XX:MaxMetaspaceSize 配置过小，无法支撑正常业务负载"
+      entry_evidence: "业务量不大也 OOM；异常消息含 'Metaspace' 或 'GC overhead limit exceeded'"
+  pending:
+    - "第一步：确认 OOM 类型——堆溢出（Java heap space）/元空间（Metaspace）/GC overhead"
+    - "第二步：如有堆转储（-XX:+HeapDumpOnOutOfMemoryError），分析大对象类型和引用链"
+    - "第三步：核对报错前业务操作（大批量查询？长时间运行？）区分原因 A/B/C"
+  recovery:
+    - "原因 A：改为分页/流式处理，限制单次加载量；导出类操作改为流式写入"
+    - "原因 B：定位泄漏对象（堆转储分析），修复静态集合/ThreadLocal/连接的清理逻辑"
+    - "原因 C：调大 -Xmx/-XX:MaxMetaspaceSize，确认与机器内存匹配"
+    - "验证：修复后监控 JVM 堆内存曲线，确认稳定不增长；启用 -XX:+HeapDumpOnOutOfMemoryError 预防"
 default:
-  root: "应用内存溢出：{exception}（业务日期 {trade_date}），JVM 堆/元空间不足，可能因大批量数据加载、内存泄漏或堆配置偏小所致。"
+  root: "应用内存溢出：{exception}。JVM 堆/元空间不足。直接原因：① 大批量数据一次性加载；② 内存泄漏；③ 堆/元空间配置不足。"
   action:
-    - "导出并分析堆转储，确认是否存在大对象、集合未释放或内存泄漏"
-    - "评估 JVM 堆与元空间参数，必要时扩容并重启服务"
-    - "限制单次批量加载数据量，增加分页/流式处理"
+    - "【第一步·定性】确认 OOM 类型：Java heap space（堆）/Metaspace（元空间）/GC overhead。"
+    - "【第二步·分析】如有堆转储，分析大对象类型和引用链；核对报错前业务操作。"
+    - "【原因 A】大批量加载：改分页/流式处理，限制单次加载量。"
+    - "【原因 B】内存泄漏：定位泄漏对象，修复清理逻辑。"
+    - "【原因 C】配置不足：调大 -Xmx/-XX:MaxMetaspaceSize。"
+    - "【验证】监控堆内存曲线，启用 HeapDumpOnOutOfMemoryError 预防。"

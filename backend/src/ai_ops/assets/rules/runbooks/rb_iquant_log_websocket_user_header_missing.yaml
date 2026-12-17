@@ -1,12 +1,41 @@
+# iQuant 技术报错 runbook：WebSocket 用户信息解析失败
 id: rb_iquant_log_websocket_user_header_missing
 title: WebSocket 用户信息解析失败
 steps: []
 finding:
+  source_refs:
+    - "通用 WebSocket 异常：握手拦截器未从 Header 解析出用户"
+  impact: "该连接的订阅/推送可能中断。需确认握手最终状态和后续消息接收。"
+  cause_branches:
+    - id: A
+      name: 客户端未传约定的身份 Header
+      condition: "握手请求缺少用户身份 Header"
+      source_logic: "WebSocket 握手时客户端未在 Header 中传约定的身份字段（如 x-kingstar-employee-no）"
+      entry_evidence: "握手请求 Header 无约定字段"
+    - id: B
+      name: 网关转发时剥离了 Header
+      condition: "客户端传了，但经网关后 Header 丢失"
+      source_logic: "网关转发 WebSocket 握手时未透传用户 Header，下游拦截器取不到"
+      entry_evidence: "客户端有 Header，网关下游无"
+    - id: C
+      name: Header 格式或编码不符
+      condition: "Header 存在但解析失败"
+      source_logic: "Header 值格式不符（如非预期编码、含非法字符），拦截器解析抛异常"
+      entry_evidence: "Header 存在但解析异常"
   pending:
-    - "确认哪个必需的身份字段缺失或格式不符，以及握手最终状态。"
+    - "第一步：确认哪个身份字段缺失或格式不符"
+    - "第二步：核对客户端、网关、下游三端的 Header 透传"
   recovery:
-    - "从原客户端重连，验证握手、订阅和消息接收。"
+    - "原因 A：客户端握手时补传约定的身份 Header"
+    - "原因 B：配置网关 WebSocket Header 透传规则"
+    - "原因 C：统一 Header 编码和格式约定"
+    - "验证：从原客户端重连，验证握手、订阅和消息接收"
 default:
-  root: "WebSocket 拦截器未能从该请求的 Header 解析出用户信息。"
+  root: "WebSocket 拦截器未能从请求 Header 解析出用户信息。直接原因：① 客户端未传身份 Header；② 网关转发剥离 Header；③ Header 格式或编码不符。"
   action:
-    - "核对该连接的客户端、握手请求、网关转发规则及约定的身份字段。"
+    - "【第一步·定位】确认缺失的身份字段名。"
+    - "【第二步·判因】客户端没传→原因 A；客户端有但网关下游无→原因 B；有但解析失败→原因 C。"
+    - "【原因 A】客户端补传身份 Header。"
+    - "【原因 B】配置网关 Header 透传。"
+    - "【原因 C】统一 Header 编码和格式。"
+    - "【验证】原客户端重连，验证握手和消息接收。"

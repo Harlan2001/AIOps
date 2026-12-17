@@ -45,6 +45,26 @@ export interface PendingVerifyMeta {
   reason?: string
 }
 
+export interface CauseBranch {
+  id: string
+  name: string
+  condition: string
+  source_logic: string
+  entry_evidence?: string
+}
+
+export interface ReadonlyQuery {
+  id: number
+  title: string
+  purpose: string
+  readonly: boolean
+  sql: string
+  depends_on?: number[]
+  precondition?: string
+  params_hint?: Record<string, string>
+  interpretation?: Record<string, string>
+}
+
 export interface TechnicalFinding {
   status: 'observed' | 'partial'
   fields: Array<{ label: string; value: string }>
@@ -52,6 +72,9 @@ export interface TechnicalFinding {
   pending_verify?: PendingVerifyMeta[]
   recovery: string[]
   source_refs?: string[]
+  cause_branches?: CauseBranch[]
+  queries?: ReadonlyQuery[]
+  impact?: string
 }
 
 export interface CallAnalysis {
@@ -112,7 +135,7 @@ export interface InvestigationRun {
   risk_query_template?: ReadonlySql | null
   institution_lookup?: DatabaseSnapshot | null
   retest_query?: { page: number; page_size: number; filters: Record<string, string>; source: string } | null
-  candidates: Array<{ result_id: string; order_id: string; trade_id?: string }>
+  candidates: Array<{ portfolio?: string; result_id: string; order_id: string; trade_id?: string }>
   snapshot: RiskResultSnapshot[]
   confirmed_snapshot?: RiskResultSnapshot | null
   record?: { result_id: string; order_id: string; trade_id?: string; source: string } | null
@@ -136,7 +159,25 @@ export interface InvestigationRun {
   next_action?: string
 }
 
+export interface InvestigationAnalysis {
+  function: string
+  service: string
+  path: string[]
+  localized: boolean
+  conclusion: string
+  team: string
+  next_action: string
+  recovery: string[]
+  pending: string[]
+  metrics: Array<{ label: string; value: number }>
+  fields: Array<{ name: string; meaning: string; value?: string | null }>
+  sources: string[]
+  impact: Array<{ state: string; text: string }>
+  checks: Array<{ state: string; text: string }>
+}
+
 export interface RuleResult {
+  analysis?: InvestigationAnalysis
   class?: string
   verdict?: string
   type?: { id?: string; title?: string } | null
@@ -169,6 +210,8 @@ export interface CoreInvestigationRun {
 }
 
 export interface WorkflowStep {
+  purpose?: string
+  interpretation?: string
   id: string
   title: string
   state: 'completed' | 'ready' | 'blocked' | 'failed'
@@ -187,6 +230,7 @@ export interface WorkflowStep {
 }
 
 interface WorkflowPlan {
+  analysis?: InvestigationAnalysis
   key: string
   title: string
   rule_id: string
@@ -308,6 +352,8 @@ export interface DiagStats {
   by_date: NameCount[]
   top_types: NameCount[]
   by_class: NameCount[]
+  by_category?: NameCount[]
+  by_source?: NameCount[]
   escalated: number
   abnormal: number
   abnormal_rate: number

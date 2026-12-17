@@ -136,13 +136,21 @@ def finding(rule, runbook, params, event_text, header, evidence):
     pending = config.get("pending", [])
     if not pending and not observed:
         pending = ["补充同一事件的完整异常链、请求或任务上下文，核对具体失败对象。"]
-    return {
+    result = {
         "status": "observed" if observed else "partial",
         "fields": [{"label": label, "value": value} for label, value in (fields | logged_fields).items()],
         "pending": pending,
         "recovery": config.get("recovery", []),
         **({"source_refs": config["source_refs"]} if config.get("source_refs") else {}),
     }
+    # 透传 runbook 里人工排查固化的条件分支与只读排查 SQL（见 cause_branches / queries）
+    if config.get("cause_branches"):
+        result["cause_branches"] = config["cause_branches"]
+    if config.get("queries"):
+        result["queries"] = config["queries"]
+    if config.get("impact"):
+        result["impact"] = config["impact"]
+    return result
 
 
 def related_evidence(rule_id, error, headers):

@@ -5,13 +5,45 @@ id: rb_iquant_log_downstream_lb
 title: Feign 负载均衡规则初始化失败
 steps: []
 finding:
+  source_refs:
+    - "ceres_datasync @ 2cdfc8d69c62 · AbstractLBRule.java:14-28（校验 FeignClient/value/name/url）"
+  impact: "Feign 客户端初始化失败导致该下游服务的所有调用不可用。属服务启动期阻断——服务进程可能启动失败或该下游调用持续报错。"
+  cause_branches:
+    - id: A
+      name: Feign 接口缺少 FeignClient 注解
+      condition: "接口声明未标注 FeignClient 注解"
+      source_logic: |
+        AbstractLBRule 第 14-28 行校验 Feign 接口声明。若接口无 FeignClient 注解，
+        无法构造负载均衡规则，抛 CustomerOpenFeignLBException。
+      entry_evidence: "异常消息含 missing FeignClient 或类似"
+    - id: B
+      name: FeignClient 的 value/name 未设置
+      condition: "注解存在但 value 和 name 均为空"
+      source_logic: |
+        FeignClient 的 value/name 用于注册服务名。若均为空，负载均衡规则无法确定目标服务，
+        抛异常。常见于注解占位值未替换（如 value 配置项缺失）。
+      entry_evidence: "异常消息含 value or name is required 或类似"
+    - id: C
+      name: url 配置为空且无注册中心
+      condition: "未走注册中心（url 模式）但 url 为空"
+      source_logic: |
+        AbstractLBRule 校验：若不走服务发现（无 value/name），则 url 必须非空。
+        url 为空时无法确定调用目标，抛异常。
+      entry_evidence: "异常消息含 url is empty 或类似"
   pending:
-    - "确认涉及的 Feign 接口、当前生效的注册配置及目的服务。"
+    - "第一步：从异常消息提取具体校验失败原因（缺注解/value/name/url）"
+    - "第二步：沿构造调用栈确认具体是哪个 Feign 接口"
   recovery:
-    - "用既有只读调用或联调任务验证该下游可用，并核对原异常没有再次出现。"
+    - "原因 A（缺注解）：给接口补 FeignClient 注解"
+    - "原因 B（value/name 空）：设置 FeignClient 的 value/name 为目标服务名；若用占位符确认配置项已注入"
+    - "原因 C（url 空）：走注册中心模式设 value/name，或直连模式设 url；确认配置项非空"
+    - "验证：修复后重启服务，确认 Feign 客户端初始化成功；用只读调用验证下游可达"
 default:
-  root: "Feign 负载均衡规则构造时拒绝当前客户端声明。按消息检查接口是否有 @FeignClient、value 或 name 是否已设定、url 是否非空。"
+  root: "Feign 负载均衡规则构造时拒绝当前客户端声明。直接原因有三种：① 接口缺 FeignClient 注解；② value/name 未设置；③ url 为空且无注册中心。"
   action:
-    - "沿构造调用栈确认具体 Feign 接口，核对实际部署配置及注解占位值是否与该下游对应。"
-    - "按异常消息修正对应声明，使用正常发布流程和可回退版本验证客户端是否初始化成功。"
-    - "用既有的只读调用或联调任务验证该下游可用，并核对原异常没有再次出现。"
+    - "【第一步·查异常】从异常消息提取校验失败原因（缺注解/value/name/url）。"
+    - "【第二步·定位接口】沿构造调用栈确认具体 Feign 接口。"
+    - "【原因 A】给接口补 FeignClient 注解。"
+    - "【原因 B】设置 value/name 为目标服务名；占位符确认配置项已注入。"
+    - "【原因 C】走注册中心设 value/name，或直连设 url。"
+    - "【验证】重启服务确认初始化成功；用只读调用验证下游可达。"

@@ -1,0 +1,16 @@
+# iQuant fiims-risk：提前终止批量查询未找到交易
+# 证据：源码可证，55 环境日志待验证
+# 仓库：fiims_risk / dev-2.0.0 / a5868a99a99c700dd6bcb201e483368d60431307
+# risk-service/src/main/java/com/kingstar/ceres/risk/service/impl/TradeTerminateServiceImpl.java:180-225
+# TradeTerminateServiceImpl.queryListFile：读取导入文件，汇总未匹配的外部成交编号并抛出 AppException。
+# risk-service/src/main/resources/mapper/TradeTerminateMapper.xml:54-106
+# TradeTerminateMapper.queryTerminateList：按外部成交编号和交易条件筛选查询结果。
+id: rb_iquant_log_fiims_risk
+title: 提前终止批量查询未找到交易
+steps: []
+default:
+  root: "提前终止批量查询导入 Excel 时，如果文件中的外部成交编号未出现在本次查询结果中，程序会报“外部成交编号：…未找到对应的交易！！”。查询仅返回符合生效标记、交易类型和状态条件的交易。"
+  action:
+    - "保留原始 Excel，逐个核对报错列出的外部成交编号与源成交记录。发现编号填错时，修正导入文件中的编号。"
+    - "编号一致时，核对该编号对应的交易是否有关联的互换交易记录，并检查生效标记（EFFECT_FLAG=Y）、交易类型（TRADE_TYPE=08）和交易状态（TRADE_STATUS=3）。"
+    - "核对后重新执行提前终止批量查询，确认原报错列出的编号都出现在查询结果中。"

@@ -2,9 +2,40 @@
 id: rb_iquant_log_sql
 title: 数据库SQL执行异常
 steps: []
+finding:
+  source_refs:
+    - "通用数据库异常：SQLException / BadSqlGrammarException / DataAccessException"
+  impact: "当前请求/任务中断，事务回滚。不损坏已落库数据，但批量任务可能跳过受影响记录。"
+  cause_branches:
+    - id: A
+      name: SQL 语法或字段映射错误
+      condition: "异常消息含 syntax error / bad SQL grammar / column not found"
+      source_logic: "Mapper.xml 的 SQL 语法错误、字段名与表定义不一致、或 Entity @TableField 映射错配"
+      entry_evidence: "异常类型为 BadSqlGrammarException 或消息含 'syntax error'"
+    - id: B
+      name: 数据约束冲突
+      condition: "异常消息含 constraint / unique / foreign key / not null"
+      source_logic: "写入数据违反非空、唯一、外键约束；详见对应专项 runbook（db_not_null_constraint 等）"
+      entry_evidence: "异常消息含 'constraint' / 'duplicate' / 'null value'"
+    - id: C
+      name: 类型不匹配
+      condition: "异常消息含 type mismatch / invalid input syntax"
+      source_logic: "参数类型与列类型不匹配（如字符串写入数值列、日期格式错误）"
+      entry_evidence: "异常消息含 'type mismatch' / 'invalid input syntax for type'"
+  pending:
+    - "第一步：从异常消息提取出错 SQL 和具体错误（语法/约束/类型）"
+    - "第二步：定位对应的 Mapper.xml 和 Entity，核对 SQL 与表结构"
+  recovery:
+    - "原因 A：修正 Mapper.xml SQL 语法或字段映射，与表结构对齐"
+    - "原因 B：见专项 runbook（db_not_null_constraint 等），修正数据或约束"
+    - "原因 C：核对参数类型与列类型，做类型转换或修正传值"
+    - "验证：修正后用原操作复测，确认事务正常提交"
 default:
-  root: "数据库SQL执行异常：{exception}（业务日期 {trade_date}，线程 {thread}），SQL 语法/映射错误或数据约束冲突。"
+  root: "数据库SQL执行异常：{exception}。直接原因：① SQL 语法或字段映射错误；② 数据约束冲突；③ 类型不匹配。"
   action:
-    - "根据异常消息定位出错 SQL 与 Mapper，核对语法与字段映射"
-    - "检查是否违反非空、唯一、外键等约束"
-    - "修正后补充对应测试，确认表结构变更与代码是否同步"
+    - "【第一步·定位】从异常消息提取出错 SQL 和具体错误类型。"
+    - "【第二步·判因】syntax error→原因 A；constraint/duplicate/null→原因 B；type mismatch→原因 C。"
+    - "【原因 A】修正 Mapper.xml SQL 和字段映射。"
+    - "【原因 B】见专项 runbook，修正数据或约束。"
+    - "【原因 C】核对参数类型与列类型。"
+    - "【验证】原操作复测，确认事务正常提交。"

@@ -1,3 +1,5 @@
+# iQuant 技术报错 runbook：MyBatis 单条查询返回多行（通用版）
+# 专项版见 rb_iquant_log_bis_trader_relation_multiple_rows、rb_iquant_log_front_quote_multiple_rows
 id: rb_iquant_log_mybatis_select_one_multiple_rows
 title: MyBatis 单条查询返回多行
 extra_params:
@@ -6,11 +8,43 @@ extra_params:
     evidence_label: 实际返回行数
 steps: []
 finding:
+  requires: [returned_rows]
+  source_refs:
+    - "通用 MyBatis 异常：org.apache.ibatis.exceptions.TooManyResultsException"
+    - "专项场景：交易员关系（rb_iquant_log_bis_trader_relation_multiple_rows）、行情汇总（rb_iquant_log_front_quote_multiple_rows）"
+  impact: "当前查询失败，调用方拿不到预期单条记录。不损坏数据，但受影响业务未完成。"
+  cause_branches:
+    - id: A
+      name: 入参为空导致无条件全表扫描
+      condition: "查询条件未生效，全表扫描返回多行"
+      source_logic: "Mapper 方法用 selectOne/getOne 但 QueryWrapper 未加条件（入参为空），退化为 SELECT * 返回多行"
+      entry_evidence: "同链路日志显示查询入参为空"
+    - id: B
+      name: 同一业务键存在多条有效记录
+      condition: "查询条件生效但仍返回多行"
+      source_logic: "表中同一业务键对应多条记录（数据重复），selectOne 预期单条但实际多条"
+      entry_evidence: "入参非空，用相同条件查表返回多行"
+    - id: C
+      name: 查询条件不足以限定单条
+      condition: "条件正确但设计上允许多条"
+      source_logic: "业务逻辑用 selectOne 但查询条件未包含唯一键（如只按日期查不按主键），设计缺陷"
+      entry_evidence: "条件本身正确但不含唯一键，表设计允许多条"
   pending:
-    - "确认实际 SQL、有效入参和命中记录，核对查询范围及映射唯一性。"
+    - "第一步：从堆栈定位 Mapper 方法和查询条件"
+    - "第二步：核对入参是否为空（原因 A）；入参非空则用只读账号查表确认是否多条（原因 B/C）"
+    - "第三步：如属交易员关系或行情汇总专项场景，参考对应专项 runbook"
   recovery:
-    - "经对应业务入口验证原查询返回预期记录，并覆盖重复键或空参数场景。"
+    - "原因 A：修调用方传参，入口校验非空，避免空值到查询层"
+    - "原因 B：人工确认保留哪条记录，其余置为失效或清理；禁止直接 DELETE 保留审计"
+    - "原因 C：修正查询条件，包含唯一键；或改 selectOne 为 selectList 处理多行"
+    - "验证：用原入参复测，确认返回单条"
 default:
-  root: "MyBatis 单条查询返回 {returned_rows} 条，超过调用预期。"
+  root: "MyBatis 单条查询返回 {returned_rows} 条，超过调用预期。直接原因：① 入参为空全表扫描；② 同一业务键多条有效记录；③ 查询条件不足以限定单条。"
   action:
-    - "从应用调用栈定位 Mapper 和业务入口，从同链路日志核对实际查询条件。有授权时核对命中行及业务键。"
+    - "【第一步·定位】从堆栈定位 Mapper 方法和查询条件。"
+    - "【第二步·判因】入参为空→原因 A；入参非空查表多条→原因 B；条件不含唯一键→原因 C。"
+    - "【专项】如属交易员关系或行情汇总，参考对应专项 runbook。"
+    - "【原因 A】修调用方传参，入口校验非空。"
+    - "【原因 B】保留一条，其余置失效。"
+    - "【原因 C】条件加唯一键，或改 selectList。"
+    - "【验证】原入参复测，确认返回单条。"

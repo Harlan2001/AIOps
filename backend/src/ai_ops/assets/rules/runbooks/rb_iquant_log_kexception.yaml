@@ -1,14 +1,74 @@
-# 源码：ks-flow develop @ 76ac967684bd。
-# ks.fintech.framework/src/main/java/ks/fintech/framework/core/exception/ 中定义 KException 与 KRuntimeException。
-# ks.fintech.flow.api/src/main/java/ks/fintech/flow/api/var/ErrorsFlow.java:15-39、189 定义消息键。
-# UpdateFlowExtFieldsAction.java:26 校验流程实例；CustomFlowServiceImpl.java:69-70 包装异常。
+# 源码：ks-flow develop @ 76ac967684bd
+# KException（受检异常）与 KRuntimeException（运行时包装）定义在 ks.fintech.framework.core.exception
+# ErrorsFlow.java:15-39/189 —— 错误键（key）定义，每个键对应错误码和消息模板
+# UpdateFlowExtFieldsAction.java:26 —— 流程实例校验：flowInstId 不存在抛 NOT_FIND_FLOW_INST；扩展字段全空抛 INVALID_EXT_FIELDS
+# CustomFlowServiceImpl.java:69-70 —— CompletableFuture 异步处理中 KException 包装为 KRuntimeException
+# 常见错误键：authTokenExpire（Token失效）、NOT_FIND_FLOW_INST（流程实例未找到）、DEAL_USER_CHANGE（处理人变更）、
+#   DATA_NOT_EXIST（数据不存在）、CLIENT_NOT_EXIST（委托人不存在）、CREATE_USER_NOT_EXISTS（创建用户不存在）
 # 本次现场样本未核验该规则对应事件。
 id: rb_iquant_log_kexception
 title: ks-flow 工作流异常排查
 steps: []
+finding:
+  source_refs:
+    - "ks-flow @ 76ac967684bd · KException.java（受检异常，support.key 存错误键）"
+    - "ks-flow @ 76ac967684bd · ErrorsFlow.java:15-39/189（错误键定义，如 authTokenExpire/NOT_FIND_FLOW_INST）"
+    - "ks-flow @ 76ac967684bd · UpdateFlowExtFieldsAction.java:26（流程实例校验，不存在/扩展字段空）"
+    - "ks-flow @ 76ac967684bd · CustomFlowServiceImpl.java:69-70（异步 KException 包装为 KRuntimeException）"
+  impact: "KException 是 ks-flow 工作流引擎的异常。流程实例操作（推进/更新扩展字段/处理任务）失败时抛出。通常阻断本次工作流操作，但不影响已完成的流程节点。影响范围按流程实例和节点确定。"
+  # KException 本身是异常封装，根因按错误键（key）分
+  cause_branches:
+    - id: A
+      name: 流程实例或数据不存在
+      condition: "错误键为 NOT_FIND_FLOW_INST / DATA_NOT_EXIST / CLIENT_NOT_EXIST / CREATE_USER_NOT_EXISTS"
+      source_logic: |
+        UpdateFlowExtFieldsAction.java:26：flowInstService.getFlowInstById(flowInstId) 返回 null 时
+        抛 KException(NOT_FIND_FLOW_INST, flowInstId)。
+        判定：看异常消息或 support.key 是否含 notFind/dataNotExist/clientNotExist。
+      entry_evidence: "错误键含 notFind/dataNotExist/clientNotExist/createUserNotExists"
+    - id: B
+      name: 认证会话失效
+      condition: "错误键为 authTokenExpire"
+      source_logic: |
+        ErrorsFlow.AUTH_TOKEN_EXPIRE = "authTokenExpire"，对应 F99999 Token已失效。
+        工作流操作时校验会话 Token，失效时抛 KException。
+        判定：看错误键是否为 authTokenExpire。
+      entry_evidence: "错误键为 authTokenExpire 或消息含'Token已失效'"
+    - id: C
+      name: 处理人或节点状态变更
+      condition: "错误键为 DEAL_USER_CHANGE 或节点状态相关"
+      source_logic: |
+        ErrorsFlow.DEAL_USER_CHANGE = "dealUserChange"，对应 F10055 处理用户发生变更。
+        并发处理或处理人变更时，当前操作用户与流程实例的处理人不一致。
+        判定：看错误键是否为 dealUserChange。
+      entry_evidence: "错误键为 dealUserChange 或消息含'处理用户发生变更'"
+    - id: D
+      name: 异步处理异常（KRuntimeException 包装）
+      condition: "异常为 KRuntimeException，内层包装 KException"
+      source_logic: |
+        CustomFlowServiceImpl.java:69-70：CompletableFuture.runAsync 中 dealLastDealUser 抛 KException，
+        catch 后 throw new KRuntimeException(e) 包装。异步线程的异常堆栈需看 Caused by。
+        判定：异常类为 KRuntimeException，Caused by 为 KException。
+      entry_evidence: "异常类为 KRuntimeException，Caused by 含 KException"
+  # KException 主要靠错误键判因，不直接查业务库；流程实例状态查工作流引擎表
+  queries: []
+  pending:
+    - "第一步：从 ERROR 日志提取 KException/KRuntimeException 的错误键（support.key）和消息"
+    - "第二步：按错误键判因——notFind/dataNotExist→原因 A；authTokenExpire→原因 B；dealUserChange→原因 C；KRuntimeException→原因 D"
+    - "第三步：原因 A 核对流程实例号和环境；原因 B 刷新会话；原因 C 刷新任务核对处理人；原因 D 看 Caused by 的内层错误键"
+  recovery:
+    - "原因 A（不存在）：核对流程实例号 flowInstId 是否正确、环境是否一致（测试/生产数据隔离）"
+    - "原因 B（会话失效）：按既有认证流程刷新会话 Token 后重试"
+    - "原因 C（处理人变更）：刷新任务列表核对当前处理人，确认操作用户与处理人一致后重试"
+    - "原因 D（异步异常）：看 Caused by 内层 KException 的错误键，按 A/B/C 对应处理"
+    - "验证：处理后核对流程实例及节点是否已推进，确认本次操作生效"
 default:
-  root: "ks-flow 抛出了工作流异常或其运行时包装。以完整堆栈中的内层异常、错误键和实际操作确定失败条件。"
+  root: "ks-flow 抛出 KException 或其运行时包装 KRuntimeException。异常的 support.key 对应 ErrorsFlow 定义的错误键。根因按错误键分四种：① 流程实例/数据不存在；② 认证会话失效；③ 处理人或节点状态变更；④ 异步处理异常（KRuntimeException 包装）。"
   action:
-    - "按流程实例号和操作类型查当时的任务状态。实例未找到时核对标识和环境，处理人变更时刷新任务并核对当前处理人。"
-    - "若最内层错误键是 authTokenExpire，按既有认证流程刷新会话。其他错误键对照 ErrorsFlow 和实际抛出点确认处理方式。"
-    - "处理后核对流程实例及节点是否已推进。确认本次操作尚未生效、仍可执行时，再通过原入口操作。"
+    - "【第一步·提取错误键】从 ERROR 日志提取 KException 的错误键（support.key）和消息；KRuntimeException 需看 Caused by 内层键。"
+    - "【第二步·判因】键含 notFind/dataNotExist→原因 A；authTokenExpire→原因 B；dealUserChange→原因 C；KRuntimeException→原因 D。"
+    - "【原因 A·不存在】核对流程实例号 flowInstId 是否正确、环境是否一致。"
+    - "【原因 B·会话失效】按既有认证流程刷新会话 Token 后重试。"
+    - "【原因 C·处理人变更】刷新任务列表核对当前处理人，确认操作用户一致后重试。"
+    - "【原因 D·异步异常】看 Caused by 内层 KException 错误键，按 A/B/C 对应处理。"
+    - "【验证】核对流程实例及节点是否已推进，确认本次操作生效。"

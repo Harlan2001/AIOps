@@ -1,15 +1,66 @@
-# 现场证据：55 环境 2026-12-02，fiims-clear 的 kslib 异常打印为“AppException: 曲线不存在，请先构建曲线”。
-# 源码：fiims_clear dev-2.0.0 @ 62702f903470 / clear-service/src/main/java/com/kingstar/ceres/clear/exception/AppException.java:28、57、62。
-# DailyDVServiceImpl.java:172-182 捕获计算或写入异常；异常显示文本和内部 errorCode 是不同字段。
-# fiims_risk dev-2.0.0 @ a5868a99a99c / risk-service/src/main/java/com/kingstar/ceres/risk/service/impl/TradeTerminateServiceImpl.java:223 为业务校验示例。
-# 同模块 resources/mapper/TradeTerminateMapper.xml:94-105 定义提前终止批量查询条件。
+# 现场证据：55 环境 2026-12-02，fiims-clear 的 kslib 异常打印为"AppException: 曲线不存在，请先构建曲线"。
+# 源码：fiims_clear dev-2.0.0 @ 62702f903470
+# AppException.java:28/57/62 —— errorCode 与 errorMsg 是不同字段；getMessage() 返回 errorMsg
+# DailyDVServiceImpl.java:172-182 —— try-catch 捕获 kslib 计算异常，log.error 后继续下一券（不中断）
+# TradeTerminateServiceImpl.java:223（fiims_risk）—— 业务校验示例：外部成交编号未找到对应交易时抛 AppException
+# 抛出点：DailyDVServiceImpl.java:882（区间现金流计算失败）、DateUtils.java:60/104/123（日期不能为空）
+# 注意：clear_curve_missing 是 AppException 的一个具体场景（曲线不存在），本规则是更通用的兜底
 id: rb_iquant_log_app_exception
 title: AppException 异常排查
 steps: []
+finding:
+  source_refs:
+    - "fiims_clear @ 62702f903470 · AppException.java:28/57/62（errorCode 与 errorMsg 分离，getMessage 返回 errorMsg）"
+    - "fiims_clear @ 62702f903470 · DailyDVServiceImpl.java:172-182（捕获 kslib 异常，继续下一券）"
+    - "fiims_clear @ 62702f903470 · DailyDVServiceImpl.java:882（区间现金流计算失败抛出点）"
+    - "fiims_clear @ 62702f903470 · DateUtils.java:60/104/123（日期不能为空抛出点）"
+    - "fiims_risk @ a5868a99a99c · TradeTerminateServiceImpl.java:223（外部成交编号未找到对应交易）"
+  impact: "AppException 是 fiims_clear 和 fiims_risk 的业务/计算异常。DailyDVServiceImpl 捕获后继续处理下一券（不中断整批），但该券指标未生成；TradeTerminateServiceImpl 抛出时阻断提前终止批量查询。影响范围按报错点的业务对象（债券/成交编号）确定。"
+  # AppException 本身是异常封装，根因按抛出场景分
+  cause_branches:
+    - id: A
+      name: 计算依赖缺失（kslib 内部异常）
+      condition: "异常消息含'曲线不存在''计算失败'等，来自 kslib 调用"
+      source_logic: |
+        DailyDVServiceImpl.java:173 调用 bondIndicatorsCalc.calcByCleanPriceWithDV01（kslib），
+        kslib 内部抛异常被第 177 行 catch，log.error("债券指标计算调用kslib出错-e", e)。
+        常见原因：曲线未构建、债券基础信息缺失、利率基准未配置。
+        判定：看异常消息是否含"曲线""kslib""计算"。
+      entry_evidence: "日志 ERROR 行含'债券指标计算调用kslib出错-e'或'区间现金流计算失败'"
+    - id: B
+      name: 业务校验未通过（数据不存在或不匹配）
+      condition: "异常消息含'未找到对应''不能为空'等业务校验文本"
+      source_logic: |
+        TradeTerminateServiceImpl.java:223：外部成交编号在互换交易表中未找到对应记录时抛
+        AppException(FAILED, "外部成交编号：xxx未找到对应的交易")。
+        DateUtils.java:60/104/123：日期参数为空时抛 AppException("日期不能为空")。
+        判定：看异常消息是否含具体业务对象（成交编号/日期/债券代码）。
+      entry_evidence: "异常消息含'未找到对应''不能为空'等校验文本"
+    - id: C
+      name: 写入失败（数据库异常被包装）
+      condition: "异常 Caused by 含 SQLException 或数据库错误"
+      source_logic: |
+        DailyDVServiceImpl.java:174-175 调用 insertBondDaily/insertBondCashFlow 写入指标和现金流，
+        写入失败（约束冲突、字段不匹配）时异常被第 177 行 catch 包装为 AppException。
+        判定：看 Caused by 是否为 SQLException/DataIntegrityViolationException。
+      entry_evidence: "Caused by 含 SQLException / BadSqlGrammarException / ConstraintViolationException"
+  # AppException 的根因判定主要靠日志消息，不直接查库；查库用于确认业务对象是否存在
+  queries: []
+  pending:
+    - "第一步：从 ERROR 日志提取 AppException 的 errorMsg（getMessage 返回 errorMsg，不是 errorCode）"
+    - "第二步：按 errorMsg 内容判因——含'曲线/kslib/计算'→原因 A；含'未找到/不能为空'→原因 B；Caused by 含 SQLException→原因 C"
+    - "第三步：原因 A 按 clear_curve_missing runbook 排查曲线；原因 B 按消息中的业务对象查对应表；原因 C 查目标表结构"
+  recovery:
+    - "原因 A（计算依赖缺失）：按 clear_curve_missing 排查——补建曲线、补配利率基准，对该券跑单券计算"
+    - "原因 B（业务校验）：按消息中的业务对象核对——外部成交编号查互换交易表、日期参数核对调用方传值"
+    - "原因 C（写入失败）：查 BOND_DAILY_INDICATOR 表结构和当日是否有部分写入，清理残留后补跑"
+    - "验证：修复后对受影响业务对象（债券/成交编号）按原业务入口重放，确认不再抛 AppException"
 default:
-  root: "同名 AppException 可能来自业务校验，也可能由计算、写入或下游调用触发。按实际异常类的包名、消息和业务调用点确定范围，错误码以对应实现或实际响应为准。"
+  root: "AppException 是 fiims_clear/fiims_risk 的业务与计算异常封装。errorCode 与 errorMsg 是不同字段（getMessage 返回 errorMsg）。根因按抛出场景分三种：① 计算依赖缺失（kslib）；② 业务校验未通过（数据不存在）；③ 写入失败（数据库异常被包装）。"
   action:
-    - "保留异常消息、日志打印点和调用链。若异常没有堆栈，按同线程或 traceId 查找前后日志中的业务对象和调用结果。"
-    - "按异常的完整类名找到对应版本源码，区分业务条件未满足、处理失败和下游报错。写入类操作先核对是否已受理或部分完成。"
-    - "提前终止批量查询报‘外部成交编号未找到对应的交易’时，先核对 Excel 中的外部成交编号，再核对该编号关联的互换交易及查询要求的生效标记、交易类型和状态。用校准后的文件重新查询，确认原报错编号出现在结果中。"
-    - "修复已确认的问题后，按原业务入口核对结果。需要补跑时，先确认补跑范围和现有数据。"
+    - "【第一步·提取消息】从 ERROR 日志提取 AppException 的 errorMsg（注意 getMessage 返回 errorMsg，super 的 message 是 errorCode）。"
+    - "【第二步·判因】errorMsg 含'曲线/kslib/计算'→原因 A；含'未找到/不能为空'→原因 B；Caused by 含 SQLException→原因 C。"
+    - "【原因 A·计算依赖】按 clear_curve_missing runbook 排查曲线加载状态，补建曲线后对该券跑单券计算。"
+    - "【原因 B·业务校验】按 errorMsg 中的业务对象核对——如'外部成交编号xxx未找到'则查互换交易表确认编号是否存在；'日期不能为空'则查调用方传值。"
+    - "【原因 C·写入失败】查 BOND_DAILY_INDICATOR 表结构和当日部分写入，清理残留后补跑。"
+    - "【验证】修复后对受影响业务对象按原入口重放，确认不再抛 AppException。"

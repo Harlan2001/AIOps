@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
-import { DIAGNOSE_SOURCES, LOG_SOURCES, REALTIME_SOURCE_LABELS, SOURCE_LABELS } from './sources'
+import {
+  DIAGNOSE_SOURCES,
+  LOG_SOURCES,
+  REALTIME_SOURCE_LABELS,
+  SOURCE_LABELS,
+  diagnoseSourcesForPlatform,
+  isPlatformSource,
+  logSourcesForPlatform,
+  realtimeSourceLabelsForPlatform,
+} from './sources'
 import { SOURCE_KEYS } from './sourceKeys'
 
 describe('诊断来源与日志来源分组', () => {
@@ -24,5 +33,21 @@ describe('诊断来源与日志来源分组', () => {
   it('实时来源标签同时包含 Dimple 与 iQuant', () => {
     expect(REALTIME_SOURCE_LABELS.dimple_compliance_alarm).toBe('合规预警')
     expect(REALTIME_SOURCE_LABELS.iquant_day_abnormal_event).toBe('iQuant 事中风控事件')
+  })
+
+  it('按监控平台隔离来源与取数能力', () => {
+    expect(diagnoseSourcesForPlatform('dimple')).toHaveLength(7)
+    expect(diagnoseSourcesForPlatform('iquant')).toHaveLength(0)
+
+    expect(logSourcesForPlatform('iquant').every((source) => source.id.startsWith('iquant_'))).toBe(true)
+    expect(logSourcesForPlatform('dimple').some((source) => source.id.startsWith('iquant_'))).toBe(false)
+
+    expect(Object.keys(realtimeSourceLabelsForPlatform('iquant'))).toEqual(['iquant_day_abnormal_event'])
+    expect(realtimeSourceLabelsForPlatform('dimple').dimple_compliance_alarm).toBe('合规预警')
+    expect(realtimeSourceLabelsForPlatform('dimple').iquant_day_abnormal_event).toBeUndefined()
+
+    expect(isPlatformSource('ftr_err', 'dimple')).toBe(true)
+    expect(isPlatformSource('ftr_err', 'iquant')).toBe(false)
+    expect(isPlatformSource(null, 'dimple')).toBe(false)
   })
 })

@@ -160,6 +160,16 @@ class DiagnosticService:
         self._persist(rec, out, _ctx)
         return out
 
+    def diagnose_auto(self, rec):
+        """仅在部署允许且规则不足时使用模型，单次诊断只产生一条记录。"""
+        if not self.escalation_allowed() or not self.llm.available():
+            return self.diagnose_rule_only(rec)
+        out = pipeline.diagnose(rec, eng=self.eng, kbcli=self.kb, llm=self.llm,
+                                auto_fallback=True)
+        out["escalated"] = (out.get("telemetry") or {}).get("path") == "llm"
+        self._persist(rec, out, None)
+        return out
+
     def diagnose_escalated(self, rec, _ctx=None):
         """可选 LLM 升级路径（带 best-effort 落库）。"""
         out = self._escalated_core(rec)

@@ -81,8 +81,9 @@ def check(rule_id, related, *, environment=None, query_database=True):
                    "message": "BIS 只读配置需匹配报错环境和目标 schema。"}
         return [ev]
     if not binds or not params or display["query"]["missing"]:
+        required = "业务日期、任务类别、任务号和步骤号" if is_rdi else "operatorId 或 traderId"
         ev["r"] = {**display, "status": "not_run",
-                   "message": "缺少同一请求或任务的日志，无法确定查询范围。如能提供 operatorId 或 traderId，可直接执行上方 SQL。"}
+                   "message": f"缺少同次请求或任务的查询条件，请先从授权日志核实{required}。"}
         return [ev]
     if not query_database:
         ev["r"] = {**display, "status": "ready", "message": "可查询当前 BIS 记录。"}

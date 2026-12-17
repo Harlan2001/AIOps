@@ -1,12 +1,46 @@
+# 通用 Tomcat 接入异常：Tomcat NIO/BIO Acceptor 线程接受新连接时出错
+# 涉及服务：所有使用 Tomcat 内嵌的 Spring Boot 微服务
 id: rb_iquant_log_tomcat_socket_accept_failed
 title: Tomcat 接受连接失败
 steps: []
 finding:
+  source_refs:
+    - "通用 Tomcat 接入异常 · NioEndpoint/Acceptor 接受 Socket 连接时出错"
+    - "现场样本需从日志定位监听端口和异常类型"
+  impact: "Acceptor 报错时新连接建立失败，客户端请求无法接入。偶发（如文件描述符耗尽瞬间）影响小；持续则该端口无法接受新请求，服务实质不可用。需区分偶发与持续。"
+  cause_branches:
+    - id: A
+      name: 文件描述符耗尽（too many open files）
+      condition: "系统级文件描述符达到上限"
+      source_logic: "Tomcat accept 时 socket fd 创建失败，抛 'Too many open files'。根因是连接数过多或 fd 泄漏（未关闭的连接/文件）。"
+      entry_evidence: "异常含 'Too many open files'/'EMFILE'，ulimit -n 达上限"
+    - id: B
+      name: 端口被占用或网络接口异常
+      condition: "监听端口异常或 bind 失败"
+      source_logic: "Tomcat 启动时端口被占用（Address already in use）或网络接口 down，Acceptor 无法正常工作。根因是配置冲突或网络接口故障。"
+      entry_evidence: "异常含 'Address already in use'/'BindException'，或启动时 bind 失败"
+    - id: C
+      name: 客户端连接被重置或网络瞬断
+      condition: "accept 后客户端立即断开"
+      source_logic: "Tomcat accept 到连接后客户端立即 RST，Acceptor 记录异常但属偶发无害。根因是客户端行为或网络抖动。"
+      entry_evidence: "偶发，异常含 'Connection reset'，无业务影响"
   pending:
-    - "确认该端口是否持续受影响，以及实际业务请求是否失败。"
+    - "第一步：从 accept 失败日志提取监听端口、异常类型、频率（偶发 vs 持续）"
+    - "第二步：按异常类型判因——'Too many open files'=A；'BindException'=B；'Connection reset'偶发=C"
+    - "第三步：核对系统 fd 使用量（ls /proc/<pid>/fd | wc -l）和 ulimit -n（原因 A）"
+    - "第四步：核对端口占用情况（netstat -tlnp | grep <port>）（原因 B）"
+    - "第五步：核对实际业务请求是否失败（偶发 C 通常无影响）"
   recovery:
-    - "用原业务入口验证连接建立和业务响应，并观察接入错误是否持续出现。"
+    - "原因 A（fd 耗尽）：排查 fd 泄漏（未关闭的连接/文件）；临时调大 ulimit -n 并重启服务；长期修复泄漏代码"
+    - "原因 B（端口冲突）：排查占用端口的进程；修正 Tomcat server.port 配置或停止冲突进程；重启服务"
+    - "原因 C（客户端重置）：偶发无需处理；持续则排查客户端连接行为"
+    - "验证：用原业务入口验证连接建立和业务响应；确认 accept 失败日志停止或恢复偶发"
 default:
-  root: "Tomcat 接入线程在接受新连接时发生错误。"
+  root: "Tomcat 接受连接失败。按异常区分三种原因：① 文件描述符耗尽（Too many open files）；② 端口被占用或网络接口异常（BindException）；③ 客户端连接重置（偶发无害）。偶发影响小，持续则服务不可用。"
   action:
-    - "结合异常链和监听端口日志核对接入状态、环境版本和同期错误。"
+    - "【第一步·查日志】提取监听端口、异常类型、频率（偶发 vs 持续）。"
+    - "【第二步·判因】'Too many open files' → 原因 A；'BindException' → 原因 B；'Connection reset' 偶发 → 原因 C。"
+    - "【原因 A】排查 fd 泄漏；调大 ulimit -n 并重启；长期修复泄漏代码。"
+    - "【原因 B】排查端口占用（netstat）；修正配置或停止冲突进程；重启。"
+    - "【原因 C】偶发无需处理；持续排查客户端连接行为。"
+    - "【验证】原业务入口验证连接和响应；确认 accept 失败停止或恢复偶发。"

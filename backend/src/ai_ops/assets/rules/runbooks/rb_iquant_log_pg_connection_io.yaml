@@ -1,3 +1,5 @@
+# 通用 PostgreSQL/GaussDB 连接 IO 异常：驱动读取数据库响应时发生 I/O 错误
+# 涉及服务：所有使用 PG/GaussDB 的微服务（bis/clear/front/risk/trade 等）
 id: rb_iquant_log_pg_connection_io
 title: 数据库连接读取响应失败
 extra_params:
@@ -6,11 +8,44 @@ extra_params:
     evidence_label: 客户端与数据库连接地址
 steps: []
 finding:
+  source_refs:
+    - "通用 PostgreSQL/GaussDB 驱动 IO 异常 · py-opengauss/JDBC 驱动读取响应时 I/O 错误"
+    - "现场样本需从日志提取 connection info（客户端与数据库地址）"
+  impact: "连接 IO 异常导致该次数据库操作失败。若涉及事务提交，事务结果未知（可能已提交但响应未收到），不得盲目重试。若持续发生，该服务数据库操作不稳定。"
+  cause_branches:
+    - id: A
+      name: 数据库侧主动断开连接
+      condition: "数据库因超时/负载/维护关闭了该连接"
+      source_logic: "数据库侧（idle_timeout/max_connections/管理员 kill）关闭连接，驱动读取时收到 RST 或 EOF。根因是数据库侧操作或负载。"
+      entry_evidence: "日志含 'connection reset'/'broken pipe'，数据库侧有 kill/超时记录"
+    - id: B
+      name: 网络瞬断或丢包
+      condition: "客户端与数据库之间的网络瞬断"
+      source_logic: "网络设备故障、TCP 重传超时、或链路抖动导致读取失败。通常是瞬态，恢复后正常。"
+      entry_evidence: "偶发，无数据库侧操作记录，重试可能成功"
+    - id: C
+      name: 数据库进程崩溃或 OOM
+      condition: "数据库进程崩溃导致连接中断"
+      source_logic: "数据库 backend 进程崩溃（OOM/segfault），连接中断。根因是数据库内存不足或 bug。"
+      entry_evidence: "日志含 'server closed the connection unexpectedly'，数据库侧有 crash/OOM 记录"
   pending:
-    - "确认连接中断发生在数据库、网络还是连接池侧，以及受影响事务的最终结果。"
+    - "第一步：从报错日志提取 connection info（客户端地址、数据库地址）、异常消息"
+    - "第二步：确认是否涉及事务提交（COMMIT/UPDATE/INSERT）——结果未知时不得盲目重试"
+    - "第三步：查数据库侧日志（pg_log），确认是否有 kill/crash/OOM/超时记录"
+    - "第四步：核对是否偶发（原因 B）或集中爆发（原因 A/C）"
   recovery:
-    - "确认连接池取得健康连接，并通过原业务入口验证查询或提交结果。"
+    - "原因 A（数据库侧断开）：确认数据库连接数/超时配置；调整 idle_timeout 或连接池 maxLifetime 小于数据库超时；重启服务让连接池重建"
+    - "原因 B（网络瞬断）：偶发无需处理；持续则排查网络链路稳定性"
+    - "原因 C（数据库崩溃）：排查数据库 OOM/崩溃根因（内存配置/慢 SQL）；恢复数据库后重启服务"
+    - "事务结果未知时：先查数据库确认事务是否已提交（按业务主键查），再决定是否补做；禁止盲目重试导致重复"
+    - "验证：用原业务入口验证查询/提交结果；确认 IO 异常停止"
 default:
-  root: "PostgreSQL 协议驱动读取数据库响应时发生 I/O 异常。"
+  root: "数据库连接读取响应时发生 I/O 异常。按异常区分三种原因：① 数据库侧主动断开（超时/kill）；② 网络瞬断或丢包（偶发）；③ 数据库进程崩溃/OOM。涉及事务提交时结果未知，不得盲目重试。"
   action:
-    - "按客户端、数据库地址和报错时间核对连接池校验、数据库会话及网络记录。若涉及业务提交，先核对其结果再决定是否补做。"
+    - "【第一步·查日志】提取 connection info（客户端/数据库地址）、异常消息；确认是否涉及事务提交。"
+    - "【第二步·判因】'connection reset'/'broken pipe' + 数据库 kill 记录 → 原因 A；偶发无数据库记录 → 原因 B；'server closed unexpectedly' + 数据库 crash → 原因 C。"
+    - "【第三步·事务核对】若涉及 COMMIT/UPDATE，先查数据库确认事务是否已提交（按业务主键查），再决定补做。禁止盲目重试。"
+    - "【原因 A】调整 idle_timeout/maxLifetime；重启服务重建连接池。"
+    - "【原因 B】偶发无需处理；持续排查网络链路。"
+    - "【原因 C】排查数据库 OOM/崩溃根因；恢复后重启服务。"
+    - "【验证】原业务入口验证查询/提交结果；确认 IO 异常停止。"

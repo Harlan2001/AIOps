@@ -4,7 +4,7 @@
 | --- | --- |
 | 对接对象 | iQuant 固收量化系统（55 环境）事中风控 · 日间异常风控事件 |
 | 数据来源 | 接口 `POST /risk/dayAbnormalRiskEvent/queryTable`（单端点，覆盖 7 类风控项） |
-| 后端代码 | `src/ai_ops/iquant/` 及 `pipeline.py`、`service.py`、`engine/`、`llm/`、`store/` |
+| 后端代码 | `backend/src/ai_ops/iquant/` 及 `pipeline.py`、`service.py`、`engine/`、`llm/`、`store/` |
 | 触发方式 | APScheduler 定时任务 `iquant_realtime`，默认每 5 分钟一次 |
 
 ---

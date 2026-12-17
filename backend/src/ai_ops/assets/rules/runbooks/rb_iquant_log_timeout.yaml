@@ -2,9 +2,42 @@
 id: rb_iquant_log_timeout
 title: 服务调用超时
 steps: []
+finding:
+  source_refs:
+    - "通用超时异常：SocketTimeoutException / Feign TimeoutException / ReadTimeoutException"
+  impact: "当前请求因超时中断，调用方可能重试或降级。持续超时会堆积线程，影响服务整体可用性。"
+  cause_branches:
+    - id: A
+      name: 下游处理慢（慢节点）
+      condition: "下游响应正常但耗时超过超时阈值"
+      source_logic: "被调服务处理逻辑慢（如慢 SQL、大批量计算），响应时间超过调用方配置的超时"
+      entry_evidence: "下游日志显示处理耗时 > 调用方超时阈值；间歇性超时"
+    - id: B
+      name: 网络抖动或带宽瓶颈
+      condition: "偶发超时，下游处理正常"
+      source_logic: "网络延迟突增、带宽打满、或中间链路抖动，导致响应未在超时内到达"
+      entry_evidence: "偶发且无规律，网络监控有延迟突增"
+    - id: C
+      name: 超时阈值配置过小
+      condition: "正常业务量下也频繁超时"
+      source_logic: "Feign/HTTP 客户端的 readTimeout/connectTimeout 配置过小，不满足正常业务处理时间"
+      entry_evidence: "业务量不大也超时；下游处理耗时在合理范围但超过配置阈值"
+  pending:
+    - "第一步：从异常确认超时类型（connect timeout/read timeout）和目标服务"
+    - "第二步：核对下游处理耗时（原因 A）和网络监控（原因 B）"
+    - "第三步：核对超时配置阈值（原因 C）"
+  recovery:
+    - "原因 A：优化下游处理（慢 SQL 加索引、批量化），或对该接口单独调大超时"
+    - "原因 B：排查网络链路，确认带宽和延迟；偶发可配合重试"
+    - "原因 C：调大 readTimeout/connectTimeout 至合理值，与下游 P99 耗时匹配"
+    - "通用：对持续超时的依赖做限流降级，避免线程堆积"
+    - "验证：修复后监控该调用的 P99 耗时和超时率"
 default:
-  root: "服务调用超时：{exception}（业务日期 {trade_date}，线程 {thread}），下游响应慢、网络抖动或超时阈值偏小。"
+  root: "服务调用超时：{exception}。直接原因：① 下游处理慢（慢节点）；② 网络抖动或带宽瓶颈；③ 超时阈值配置过小。"
   action:
-    - "确认被调服务是否慢节点或负载过高，核对其处理耗时"
-    - "检查网络链路与连接池，必要时调整超时与重试策略"
-    - "对持续超时的依赖做限流降级，避免线程堆积"
+    - "【第一步·定位】确认超时类型（connect/read）和目标服务。"
+    - "【第二步·判因】下游慢→原因 A；偶发+网络延迟突增→原因 B；频繁超时+配置小→原因 C。"
+    - "【原因 A】优化下游处理，或单独调大该接口超时。"
+    - "【原因 B】排查网络链路，配合重试。"
+    - "【原因 C】调大超时阈值，与下游 P99 匹配。"
+    - "【验证】监控调用 P99 耗时和超时率。"

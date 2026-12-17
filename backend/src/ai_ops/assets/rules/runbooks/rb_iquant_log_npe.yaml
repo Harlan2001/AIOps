@@ -1,10 +1,42 @@
-# iQuant 技术报错 runbook：应用空指针异常（证据来自日志异常堆栈，无需查业务库）
+# iQuant 技术报错 runbook：应用空指针异常
+# 证据来自日志异常堆栈，无需查业务库；JVM 17+ 会输出空引用表达式
 id: rb_iquant_log_npe
 title: 应用空指针异常
 steps: []
+finding:
+  source_refs:
+    - "通用 Java 异常：java.lang.NullPointerException（JVM 17+ 辅助消息 'because \"xxx\" is null'）"
+  impact: "空指针导致当前请求/任务中断，调用方收到 500 或默认错误响应。不直接损坏数据，但批量任务中可能跳过受影响记录。"
+  cause_branches:
+    - id: A
+      name: 查询返回空值未判空
+      condition: "堆栈指向业务代码访问了查询/MQ/远程调用的返回结果"
+      source_logic: "数据库查询返回 null、Feign 调用返回空对象、MQ 消息体解析为空，业务代码直接访问字段未判空"
+      entry_evidence: "堆栈行指向 Service/Facade 层的 getter 或字段访问"
+    - id: B
+      name: 入参缺失（调用方未传必填值）
+      condition: "堆栈指向参数解析或参数使用处"
+      source_logic: "接口入参为 null（调用方未传或网关丢参），业务代码直接使用未判空"
+      entry_evidence: "堆栈行指向 Controller 或入口方法的参数使用"
+    - id: C
+      name: 对象未初始化
+      condition: "堆栈指向字段/属性访问，但对象本身为 null"
+      source_logic: "@Autowired/@Resource 注入失败（Bean 未注册或条件不满足）、或局部变量未赋值就使用"
+      entry_evidence: "堆栈行指向字段访问，且该字段应为 Spring 注入的 Bean"
+  pending:
+    - "第一步：从堆栈定位具体类:行号，确认空引用是哪个对象（JVM 17+ 会提示 'because \"xxx\" is null'）"
+    - "第二步：按堆栈位置区分原因 A（查询返回空）/B（入参为空）/C（对象未初始化）"
+  recovery:
+    - "原因 A：对查询/调用返回值加 null 判断，返回空时走降级或明确报错，不要静默继续"
+    - "原因 B：入口加参数校验（@NotBlank/@Valid 或手动判空），拒绝空值并返回明确错误"
+    - "原因 C：核对 Bean 注入条件（@ConditionalOnProperty/扫描包路径），确认配置和依赖齐全"
+    - "验证：用原业务场景复测，覆盖正常值和空值两种分支"
 default:
-  root: "应用空指针异常：{exception}（业务日期 {trade_date}，线程 {thread}），通常因对象未初始化、查询返回空值未判空或入参缺失所致。"
+  root: "应用空指针异常：{exception}。JVM 指出空引用对象，业务代码访问该引用时失败。直接原因有三种：① 查询返回空值未判空；② 入参缺失未校验；③ 对象未初始化（注入失败）。"
   action:
-    - "根据堆栈定位空指针具体类与行号，核对相关对象是否未初始化或查询结果为空"
-    - "补充空值判空与入参校验，必要时回退上一版本并复现后修复"
-    - "若由下游返回空数据触发，联动对应服务确认数据链路"
+    - "【第一步·定位】从堆栈定位具体类:行号，JVM 17+ 会提示 'because \"xxx\" is null'，确认空引用是哪个对象。"
+    - "【第二步·判因】堆栈指向查询返回值访问→原因 A；指向参数使用→原因 B；指向注入字段→原因 C。"
+    - "【原因 A】查询/调用返回值加 null 判断，返回空时降级或报错。"
+    - "【原因 B】入口加参数校验，拒绝空值。"
+    - "【原因 C】核对 Bean 注入条件和扫描配置。"
+    - "【验证】用原业务场景复测，覆盖正常值和空值分支。"

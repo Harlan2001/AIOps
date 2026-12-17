@@ -2,9 +2,40 @@
 id: rb_iquant_log_connect
 title: 网络连接失败
 steps: []
+finding:
+  source_refs:
+    - "通用网络异常：ConnectException / UnknownHostException / SocketException"
+  impact: "当前请求/任务因无法建立连接而失败。持续连接失败会影响依赖该目标的业务。"
+  cause_branches:
+    - id: A
+      name: 对端服务未启动或端口未监听
+      condition: "异常为 ConnectException: Connection refused"
+      source_logic: "目标主机存活但目标端口无服务监听（服务未启动、已崩溃、或端口配置错）"
+      entry_evidence: "异常消息含 'Connection refused'"
+    - id: B
+      name: 目标主机不可达或 DNS 解析失败
+      condition: "异常为 UnknownHostException 或 No route to host"
+      source_logic: "主机名无法解析、或网络路由不可达（主机宕机、网络断开）"
+      entry_evidence: "异常消息含 'Unknown host' / 'No route to host'"
+    - id: C
+      name: 防火墙/安全组拦截
+      condition: "异常为 SocketTimeoutException (connect) 或连接被重置"
+      source_logic: "防火墙、安全组、或网络策略拦截了连接，SYN 无响应或被 RST"
+      entry_evidence: "telnet 目标端口不通，但主机可 ping"
+  pending:
+    - "第一步：从异常消息提取目标主机和端口"
+    - "第二步：在报错服务所在环境做连通性探测（telnet/ping/nc）"
+  recovery:
+    - "原因 A：启动对端服务或修正端口配置；确认服务监听地址"
+    - "原因 B：修正 DNS 解析或主机配置；确认主机存活和网络路由"
+    - "原因 C：联系网络运维开放防火墙/安全组规则，放行目标端口"
+    - "验证：连通性探测通过后，用原请求复测"
 default:
-  root: "网络连接失败：{exception}（业务日期 {trade_date}，线程 {thread}），无法与目标主机建立连接，可能是对端未启动、拒绝连接、DNS 解析失败或网络策略拦截。"
+  root: "网络连接失败：{exception}。无法与目标主机建立连接。直接原因：① 对端未启动或端口未监听；② 主机不可达或 DNS 失败；③ 防火墙/安全组拦截。"
   action:
-    - "确认目标主机/端口是否存活、服务是否监听"
-    - "核对 DNS、路由与防火墙/安全组策略"
-    - "检查连接配置（地址、端口）是否正确，必要时做网络连通性探测"
+    - "【第一步·定位】从异常消息提取目标主机和端口。"
+    - "【第二步·探测】在报错环境 telnet/ping 目标，判因：refused→A；unknown host→B；超时但可 ping→C。"
+    - "【原因 A】启动对端服务或修正端口。"
+    - "【原因 B】修正 DNS/主机配置。"
+    - "【原因 C】开放防火墙/安全组规则。"
+    - "【验证】连通性探测通过后原请求复测。"

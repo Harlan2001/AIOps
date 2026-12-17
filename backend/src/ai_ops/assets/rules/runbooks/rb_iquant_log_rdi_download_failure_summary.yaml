@@ -1,3 +1,4 @@
+# iQuant 技术报错 runbook：RDI 下载记录包含失败项
 id: rb_iquant_log_rdi_download_failure_summary
 title: RDI 下载记录包含失败项
 extra_params:
@@ -6,11 +7,41 @@ extra_params:
     evidence_label: 下载失败文件
 steps: []
 finding:
+  requires: ["file_name"]
+  source_refs:
+    - "ceres_bis @ 2dfdafc92489 · RdiDownloadHelper（SFTP 下载）"
+    - "关联：rb_iquant_log_rdi_ftp_remote_missing（远端文件不存在）、rb_iquant_log_ftp_login_failure（登录失败）"
+  impact: "该批次部分 RDI 文件未下载成功，后续导入步骤会因缺文件失败。需确认哪些文件失败、失败原因。"
+  cause_branches:
+    - id: A
+      name: 远端文件不存在
+      condition: "SFTP 返回 No such file"
+      source_logic: "远端 FTP 目录下不存在该文件（上游未投递或文件名不匹配）"
+      entry_evidence: "异常消息含 'No such file or directory'，详见 rb_iquant_log_rdi_ftp_remote_missing"
+    - id: B
+      name: SFTP 登录或连接失败
+      condition: "连接被拒绝或认证失败"
+      source_logic: "FTP 服务不可达或账号失效，下载全程失败"
+      entry_evidence: "异常为 ConnectException 或 530，详见 rb_iquant_log_ftp_login_failure"
+    - id: C
+      name: 传输中断或网络抖动
+      condition: "开始下载后中断"
+      source_logic: "文件开始下载但网络中断或超时，部分文件下载不完整"
+      entry_evidence: "异常为 SocketException 或 read timeout，部分文件成功部分失败"
   pending:
-    - "补齐对应文件的原始下载错误及业务日期。"
+    - "第一步：从日志提取失败的文件名列表"
+    - "第二步：按失败原因归类（原因 A/B/C），查同批次各文件的具体异常"
   recovery:
-    - "核对该批次所需文件全部下载成功，再确认对应导入步骤。"
+    - "原因 A：核对远端文件投递记录，联系上游补投；详见 rb_iquant_log_rdi_ftp_remote_missing"
+    - "原因 B：修复 FTP 连接/账号；详见 rb_iquant_log_ftp_login_failure"
+    - "原因 C：网络恢复后重新触发下载批次"
+    - "验证：确认该批次所需文件全部下载成功，再确认对应导入步骤"
 default:
-  root: "RDI 下载汇总记录了失败项。"
+  root: "RDI 下载汇总记录了失败项（{file_name} 等）。直接原因：① 远端文件不存在；② SFTP 登录/连接失败；③ 传输中断或网络抖动。"
   action:
-    - "核对同一批次各文件对应的下载异常，确定失败发生在登录、远端路径查找还是传输阶段。"
+    - "【第一步·定位】从日志提取失败的文件名列表。"
+    - "【第二步·判因】No such file→原因 A；连接/认证失败→原因 B；传输中断→原因 C。"
+    - "【原因 A】联系上游补投文件（见 rb_iquant_log_rdi_ftp_remote_missing）。"
+    - "【原因 B】修复 FTP 连接/账号（见 rb_iquant_log_ftp_login_failure）。"
+    - "【原因 C】网络恢复后重新触发下载。"
+    - "【验证】批次文件全部下载成功，确认导入步骤。"

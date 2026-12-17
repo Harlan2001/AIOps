@@ -1,3 +1,4 @@
+# iQuant 技术报错 runbook：RDI 远端 FTP 文件不存在
 id: rb_iquant_log_rdi_ftp_remote_missing
 title: RDI 远端 FTP 文件不存在
 extra_params:
@@ -7,11 +8,40 @@ extra_params:
 steps: []
 finding:
   requires: ["remote_file"]
+  source_refs:
+    - "ceres_bis @ 2dfdafc92489 · RdiDownloadHelper（SFTP 下载，remoteDirPrefix/date/）"
+    - "关联：rb_iquant_log_bis_rdi_file_missing（本地文件不存在）、rb_iquant_log_rdi_download_failure_summary"
+  impact: "该文件未下载，后续导入步骤会因本地无文件失败。需确认上游投递记录。"
+  cause_branches:
+    - id: A
+      name: 上游未投递该文件
+      condition: "远端目录下确实没有该文件"
+      source_logic: "上游系统未生成或未投递该业务日的 RDI 文件到远端 FTP 目录"
+      entry_evidence: "登录远端 FTP 确认目录下无该文件"
+    - id: B
+      name: 远端路径配置错误
+      condition: "文件在远端其他目录，配置的 remoteDirPrefix 指向错误"
+      source_logic: "配置的 remoteDirPrefix/date/ 路径与实际投递目录不一致"
+      entry_evidence: "远端其他目录有该文件，但配置路径下没有"
+    - id: C
+      name: 文件名日期与业务日不匹配
+      condition: "文件存在但文件名日期与 initDate 不一致"
+      source_logic: "上游投递的文件名日期与本次 initDate 不一致（跨日、补跑用错日期）"
+      entry_evidence: "远端有文件但文件名日期与 initDate 不同"
   pending:
-    - "核对远端生成和投递记录，并确认同业务日对应的本地下载及导入结果。"
+    - "第一步：登录远端 FTP，确认 remoteDirPrefix/date/ 目录下是否有该文件"
+    - "第二步：文件不存在→原因 A；其他目录有→原因 B；文件名日期不符→原因 C"
   recovery:
-    - "用同一业务日复测下载，确认本地 ZIP 完整可读，并核对 BIS 对应导入任务。"
+    - "原因 A：联系上游确认投递状态，补投该业务日文件"
+    - "原因 B：修正 remoteDirPrefix 配置，指向实际投递目录"
+    - "原因 C：核对 initDate 是否为正确业务日，或联系上游统一文件名日期规则"
+    - "验证：用同一业务日复测下载，确认本地 ZIP 完整可读，并核对 BIS 导入任务"
 default:
-  root: "RDI 下载 {remote_file} 时，FTP 端返回文件不存在。"
+  root: "RDI 下载 {remote_file} 时，FTP 端返回文件不存在。直接原因：① 上游未投递；② 远端路径配置错误；③ 文件名日期与业务日不匹配。"
   action:
-    - "用业务日期和远端路径核对文件生成、投递及目录清单。修正路径或按既有流程补齐原文件。"
+    - "【第一步·定位】登录远端 FTP，确认 remoteDirPrefix/date/ 目录下是否有该文件。"
+    - "【第二步·判因】目录无文件→原因 A；其他目录有→原因 B；文件名日期不符→原因 C。"
+    - "【原因 A】联系上游补投该业务日文件。"
+    - "【原因 B】修正 remoteDirPrefix 配置。"
+    - "【原因 C】核对 initDate 或统一文件名日期规则。"
+    - "【验证】复测下载，确认本地 ZIP 完整，核对导入任务。"
