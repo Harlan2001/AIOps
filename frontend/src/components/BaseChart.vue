@@ -8,6 +8,7 @@ export interface ChartDatum {
   value: number
 }
 
+const emit = defineEmits<{ select: [index: number] }>()
 const props = withDefaults(defineProps<{
   option: echarts.EChartsOption
   title: string
@@ -31,21 +32,26 @@ let observer: ResizeObserver | null = null
 const isEmpty = computed(() => props.rows.length === 0)
 
 function render() {
+  if (!el.value || isEmpty.value || showTable.value) return
+  if (!chart) {
+    chart = echarts.init(el.value)
+    chart.on('click', 'series', event => emit('select', event.dataIndex))
+  }
   chart?.setOption(props.option, true)
 }
 
 onMounted(() => {
   if (!el.value) return
-  chart = echarts.init(el.value)
   render()
   observer = new ResizeObserver(() => chart?.resize())
   observer.observe(el.value)
 })
 
-watch(() => props.option, render, { deep: true })
+watch(() => props.option, render, { deep: true, flush: 'post' })
 watch(showTable, async (visible) => {
   if (!visible) {
     await nextTick()
+    render()
     chart?.resize()
   }
 })
@@ -86,8 +92,8 @@ onBeforeUnmount(() => {
         <caption>{{ title }} · 数据表</caption>
         <thead><tr><th scope="col">项目</th><th scope="col">{{ seriesName }}</th></tr></thead>
         <tbody>
-          <tr v-for="row in rows" :key="row.label">
-            <td>{{ row.label }}</td>
+          <tr v-for="(row, index) in rows" :key="index">
+            <td><button type="button" @click="emit('select', index)">{{ row.label }}</button></td>
             <td>{{ row.value.toLocaleString('zh-CN') }}</td>
           </tr>
         </tbody>
@@ -100,9 +106,13 @@ onBeforeUnmount(() => {
 .chart-container {
   min-width: 0;
   margin: 0;
+  position: relative;
 }
 
 .chart-toolbar {
+  position: absolute;
+  right: 0;
+  top: -38px;
   display: flex;
   min-height: 32px;
   gap: 12px;
@@ -111,7 +121,7 @@ onBeforeUnmount(() => {
 }
 
 .refresh-copy {
-  margin-right: auto;
+  display: none;
   color: var(--text-muted);
   font-size: 12px;
 }
@@ -137,6 +147,15 @@ onBeforeUnmount(() => {
   text-align: left;
 }
 
+.chart-table button {
+  color: #8ee6c5;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+}
+
 .chart-table caption {
   padding: 12px 14px;
   color: var(--text-secondary);
@@ -152,7 +171,7 @@ onBeforeUnmount(() => {
 
 .chart-table th {
   color: var(--text-secondary);
-  background: #fbfcfe;
+  background: var(--surface-subtle);
   font-size: 12px;
 }
 

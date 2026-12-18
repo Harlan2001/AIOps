@@ -1,5 +1,11 @@
-# ceres_bis @ 2dfdafc92489：CfetsTraderRelationFacadeImpl.java:266-277，
-# CfetsTraderRelationEntity.java:24、32-50。
+# ceres_bis @ 2dfdafc92489
+# 报错栈：CfetsTraderRelationFacadeImpl.java:266-277（queryTradeAndCfetsRelation）
+# 入口：UserInfoController.java:215-217（/info/get，operatorId/traderId 均为可选 @RequestParam，默认空串）
+#   queryTradeAndCfetsRelation 还被多处调用：404/493/534（机构查询、对手方模糊查询），均传 operatorId
+# 实体：CfetsTraderRelationEntity.java → @TableName("T_CFETS_TRADER_RELATION")
+#   字段：ID / OPERATOR_ID / CFETS_TRADER / STATUS / TRADER_ORG
+#   STATUS 枚举：CommonConstant.OPEN_STATUS="1"（有效）/ CLOSE_STATUS="0"（失效）
+# 缓存：@Cacheable(value="user", key="'inst_'+#operatorId+'_'+#traderId) —— 同一参数组合只查一次库
 id: rb_iquant_log_bis_trader_relation_multiple_rows
 title: bis 交易员关系单条查询返回多行
 extra_params:
@@ -15,13 +21,92 @@ extra_params:
 steps: []
 finding:
   requires: [returned_rows]
+  source_refs:
+    - "ceres_bis @ 2dfdafc92489 · CfetsTraderRelationFacadeImpl.java:266-277（queryTradeAndCfetsRelation）"
+    - "ceres_bis @ 2dfdafc92489 · UserInfoController.java:215-217（/info/get 入口，参数可选）"
+    - "ceres_bis @ 2dfdafc92489 · CommonConstant.java:772/776（STATUS: 1=有效, 0=失效）"
+    - "表 T_CFETS_TRADER_RELATION · 字段 ID / OPERATOR_ID / CFETS_TRADER / STATUS / TRADER_ORG"
+  # 影响说明：调用方拿不到机构映射，后续依赖 partyId/instId 的业务（对手方查询、机构简称回填）连锁失败
+  impact: "本次交易员机构映射未取得唯一结果。需核对调用方回执，不能推断下单是否受阻。"
+  # 直接原因：只有两种可能
+  cause_branches:
+    - id: A
+      name: 双空导致两个业务筛选条件均未生效
+      condition: "operatorId 和 traderId 均为空字符串"
+      source_logic: |
+        Facade 第 268-274 行：operatorId 非空才 eq OPERATOR_ID；否则 traderId 非空才 eq CFETS_TRADER；
+        两者都空 → queryWrapper 无任何条件 → getOne 未按交易员双键过滤 → 可能返回多行。
+        判定方法：看同链路 INFO 日志 enter queryTraderAndOperator 行，operatorId=和traderId=是否都为空。
+      entry_evidence: "入口 @RequestParam(required=false, defaultValue=\"\")，调用方未传时即空串"
+    - id: B
+      name: 生效查询条件匹配多行
+      condition: "operatorId 或 traderId 非空，但仍返回多行"
+      source_logic: |
+        参数非空时 WHERE 已生效，仍返回多行，需保留不同状态的记录并核对实际筛选键。
+        本查询未筛选 STATUS，无法判断是否存在多条有效映射。
+        判定方法：按生效键选择 SQL ① 或 ②。
+  # 只读排查 SQL —— 严格只读，仅 SELECT
+  # 注意：原因 A（入参为空）无需查库，看日志即可判定；SQL ① 仅用于原因 B 的确认
+  # 源码 CfetsTraderRelationFacadeImpl 第 266-277 行：operatorId 优先，空时才用 traderId，未加状态过滤
+  # 因此复现查询必须按实际生效键（operatorId 优先），不能用 OR 扩大集合，也不筛 STATUS
+  queries:
+  - id: 1
+    title: 按生效键核查映射 · operatorId
+    purpose: operatorId 已核实非空时只使用此查询。
+    readonly: true
+    precondition: 确认实例、授权模式和本次绑定值，缺参或无权限时停止。参考 SQL 不会自动执行。
+    sql: |
+      SELECT id, operator_id, cfets_trader, status, trader_org
+      FROM bond.t_cfets_trader_relation
+      WHERE operator_id = :operatorId AND :operatorId <> ''
+      ORDER BY id LIMIT 21
+    params_hint:
+      operatorId: operatorId 已核实非空时只使用此查询。
+    interpretation:
+      returned_0: 核对实际绑定值、实例和历史快照。
+      returned_1: 当前唯一，不代表事故时唯一。
+      returned_many: 保留不同状态，21 条为截断边界。由数据负责人确认历史唯一性，不能直接删除。
+  - id: 2
+    title: 按生效键核查映射 · traderId
+    purpose: 仅 operatorId 明确为空且 traderId 非空时使用此查询。
+    readonly: true
+    precondition: 确认实例、授权模式和本次绑定值，缺参或无权限时停止。参考 SQL 不会自动执行。
+    sql: |
+      SELECT id, operator_id, cfets_trader, status, trader_org
+      FROM bond.t_cfets_trader_relation
+      WHERE cfets_trader = :traderId AND :traderId <> ''
+      ORDER BY id LIMIT 21
+    params_hint:
+      traderId: 仅 operatorId 明确为空且 traderId 非空时使用此查询。
+    interpretation:
+      returned_0: 核对实际绑定值、实例和历史快照。
+      returned_1: 当前唯一，不代表事故时唯一。
+      returned_many: 保留不同状态，21 条为截断边界。由数据负责人确认历史唯一性，不能直接删除。
   pending:
-    - "核对当时生效的 SQL、实际入参和命中的映射记录。历史记录以对应时间的数据快照或审计为准。"
+    - "第一步：在同链路 INFO 日志搜 enter queryTraderAndOperator，提取 operatorId 和 traderId 的实际值"
+    - "第二步：若入参均为空 → 原因 A，无需查库；若入参非空 → 按生效键选 SQL ① 或 ② 用原条件复现查询，保留匹配数和各行状态"
   recovery:
-    - "经原业务入口验证合法查询返回预期映射，并复测空参数场景。"
+    - "原因 A（入参为空）：修调用方——/info/get 的 operatorId/traderId 应为必传或在入口校验非空，不应放行空串到查询层。查调用方为什么没传（前端漏传？网关丢参？）"
+    - "原因 B（映射重复）：用原条件复现查询后，保留哪条记录须由责任人按业务唯一性确认。历史状态和原始事件缺失时停止，不直接置失效或删除"
+    - "修复后用同一 operatorId/traderId 重放 /v1/inst/info/get，确认返回单行；注意 @Cacheable 缓存需先失效或等待过期"
 default:
-  root: "bis 交易员映射调用 selectOne()，预期至多一条，实际返回 {returned_rows} 条，查询失败。"
+  root: "bis 交易员映射 queryTradeAndCfetsRelation 调用 selectOne()，预期至多一条，实际返回 {returned_rows} 条。当前已确认的是查询返回多行（基数异常），需用原条件复现实际筛选条件再判因。需区分无筛选、历史记录并存、错误入参与唯一性约束。"
   action:
-    - "核对同一链路的 operatorId 和 traderId。按交接源码，operatorId 非空时用 OPERATOR_ID，只有 traderId 非空时用 CFETS_TRADER，两者为空时这段代码不添加这两个条件。待核对部署版本及数据库实际执行的查询。"
-    - "待获得 BIS 只读权限后，在 T_CFETS_TRADER_RELATION 按当时生效的条件核对行数及 ID、OPERATOR_ID、CFETS_TRADER、STATUS，区分筛选范围过宽与同一业务键存在多条记录。历史记录需通过对应时段的数据快照或审计记录确认。"
-    - "按核对结果修复调用参数、查询约束或重复映射。"
+    - "【第一步·查日志】在同链路 INFO 日志搜 'enter queryTraderAndOperator'，提取 operatorId 和 traderId 的实际值。这是判因的前提，不查库也能区分原因。"
+    - "【第二步·判因】入参均为空 → 原因 A（双键未过滤），无需查库；入参非空 → 按生效键选 SQL ① 或 ② 用原条件复现查询，保留匹配数和各行状态。"
+    - "【原因 A·修调用方】/info/get 的 operatorId/traderId 是 @RequestParam(required=false, defaultValue=\"\")，调用方没传就放行空串到查询层。查调用方为什么没传（前端漏传/网关丢参），改为必传或入口校验非空。"
+    - "【原因 B·核账】按生效键选 SQL ① 或 ② 用原条件复现查询，保留各行状态（STATUS）和差异。哪条应保留须由责任人按业务唯一性确认，历史状态和原始事件缺失时停止。"
+    - "【验证】修复后用同一参数重放 /v1/inst/info/get，确认返回单行；核对缓存命中及版本，不能仅凭缓存判定底层已恢复。"
+
+# A 类技术取证分支，历史样本统计不参与单次诊断。
+technical_cases:
+- id: A01
+  service: bis
+  contains: queryTradeAndCfetsRelation(
+  summary: 交易员映射单行查询返回多行。先按同次入参区分无筛选与生效键命中多行。
+  check: 取同一 Trace、线程、接口中最近的查询参数。operatorId 非空优先，仅明确为空时才看 traderId。
+  decision: 双空时回查上游字段生成与入口校验；有效键存在时保留全部状态比对，不凭状态字段删除记录。
+  verify: 测试双空按契约被拦截及单键正常返回，核查同次调用方响应；避免缓存掩盖实际查询。
+  source: ceres_bond c1c51c9d69ae · BondSDKUtil.java:382–391 仅双 null 返回；ceres_bis 2dfdafc92489 · UserInfoController.java:216–217，CfetsTraderRelationFacadeImpl.java:266–277
+  db: 无有效键不查库。按实际生效的单键查询 t_cfets_trader_relation，不能用两个字段并集扩大结果。
+  path: /v1/inst/info/get

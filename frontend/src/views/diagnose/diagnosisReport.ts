@@ -49,11 +49,13 @@ function stepLines(step: WorkflowStep, index: number) {
   const { snapshot, inputs, source, fields, logs, candidates, attempts } = step
   return [
     `${index + 1}. ${step.title} · ${workflowStepStatus(step)}`,
+    step.purpose && `排查目的：${step.purpose}`,
     step.detail,
+    step.interpretation && `结果判断：${step.interpretation}`,
     source && `来源：${source}`,
     ...(inputs ?? []).map(input => `${input.label}：${input.value}`),
     ...(logs ?? []).map(log => [log.time, log.label, log.detail, log.source].filter(Boolean).join(' · ')),
-    ...(candidates ?? []).map(row => [row.result_id, row.order_id, row.trade_id].filter(Boolean).join(' · ')),
+    ...(candidates ?? []).map(row => [row.result_id, row.order_id, row.trade_id, row.portfolio].filter(Boolean).join(' · ')),
     ...(fields ?? []).map(field => `${field.label} · ${field.value || field.state} · ${field.source}`),
     snapshot?.target && [snapshot.target.environment, snapshot.target.database, snapshot.target.table].filter(Boolean).join(' / '),
     snapshot?.query?.sql,
@@ -72,7 +74,8 @@ export function diagnosisReport(result: DiagnosisResult, flow?: InvestigationWor
   const chain = rule?.call_analysis
   const timeline = callTimeline(chain, flow)
   const route = chain ? callRoute(chain, timeline) : []
-  const conclusion = result.answer?.root || rule?.verdict || '根因待核实'
+  const analysis = flow?.analysis ?? rule?.analysis
+  const conclusion = analysis?.conclusion || result.answer?.root || rule?.verdict || '根因待核实'
   const actions = result.answer?.actions ?? []
   const recovery = [...new Set([...(finding?.recovery ?? []), ...(flow?.kind === 'core' ? flow.evidence.recovery : [])])]
   let section = 0
@@ -99,6 +102,9 @@ export function diagnosisReport(result: DiagnosisResult, flow?: InvestigationWor
       ...(timeline.length ? ['日志时间线', ...timeline.map(event =>
         [event.time, event.phase, event.request, event.detail, event.source].filter(Boolean).join(' · '))] : []),
     ] : []),
+    ...(analysis ? [heading('业务路径与字段来源'), analysis.path.join(' → '),
+      ...analysis.fields.map(x => [x.name, x.meaning, x.value].filter(Boolean).join(' · ')),
+      ...analysis.sources.map(x => '源码参考（需核对版本） ' + x)] : []),
     heading('平台执行与取证'),
     ...(flow ? [
       `${flow.title} · 运行编号 ${flow.run_id} · 版本 ${flow.version} · 第 ${flow.revision} 次更新`,
@@ -119,6 +125,12 @@ export function diagnosisReport(result: DiagnosisResult, flow?: InvestigationWor
       '\n源码参考（部署版本需现场核对）',
       ...finding.source_refs,
     ] : []),
+    ...(analysis ? [heading('业务影响与后续核实'),
+      analysis.localized ? '已定位异常环节' : '根因待核实',
+      analysis.metrics.map(m => m.label + ' ' + m.value).join(' · '),
+      ...[...analysis.impact, ...analysis.checks].map(x => x.state + ' · ' + x.text),
+      ...analysis.pending, analysis.team, analysis.next_action,
+      ...analysis.recovery.map(x => '复测 · ' + x)] : []),
     ...(actions.length || recovery.length || (!flow && finding?.pending?.length) ? [
       heading('处置与恢复'),
       ...actions,

@@ -1,3 +1,4 @@
+import type { PlatformId } from '@/constants/platforms'
 import { http } from './client'
 import type { AxiosRequestConfig } from 'axios'
 import type {
@@ -9,6 +10,10 @@ import type {
 } from '@/types/contract'
 
 export interface DiagListParams {
+  category?: string
+  diag_status?: 'success' | 'error'
+  escalated?: boolean
+  missing_type?: boolean
   source?: string
   diag_class?: string
   diag_type?: string
@@ -30,7 +35,7 @@ export function getDiagnosisStats(
 ): Promise<DiagStats> {
   return http
     .get<DiagStats>('/v1/diagnoses/stats', {
-      params: { start_date: startDate, end_date: endDate, line },
+      params: { start_date: startDate, end_date: endDate, line, breakdown: true },
     })
     .then((res) => res.data)
 }
@@ -43,9 +48,9 @@ export function getDiagnoses(
     .then((res) => res.data)
 }
 
-export function getDiagnosisDetail(id: number): Promise<DiagLogItem> {
+export function getDiagnosisDetail(id: number, platform: PlatformId): Promise<DiagLogItem> {
   return http
-    .get<DiagLogItem>(`/v1/diagnoses/${id}`)
+    .get<DiagLogItem>(`/v1/diagnoses/${id}`, { params: { platform } })
     .then((res) => res.data)
 }
 
@@ -68,8 +73,9 @@ export interface AnnotationPayload {
 export function annotateDiagnosis(
   id: number,
   payload: AnnotationPayload,
+  platform: PlatformId,
 ): Promise<{ status: string }> {
   return http
-    .post(`/v1/diagnoses/${id}/annotation`, payload)
+    .post(`/v1/diagnoses/${id}/annotation`, payload, { params: { platform } })
     .then((res) => res.data)
 }

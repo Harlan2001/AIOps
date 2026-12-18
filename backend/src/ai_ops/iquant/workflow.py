@@ -8,7 +8,7 @@ from threading import Lock
 from uuid import uuid4
 
 from ai_ops.engine.db import bind_snapshot_scope
-from ai_ops.iquant import bis_call_investigation, iquant_core
+from ai_ops.iquant import bis_call_investigation, iquant_core, report_analysis
 
 
 @dataclass(frozen=True)
@@ -93,7 +93,8 @@ def _bis_steps(case, evidence):
                 "rows": [[row.get(key) for key in ("result_id", "order_id", "trade_id", "trade_part", "state")]
                          for row in evidence["snapshot"]]}
     elif evidence.get("risk_query_template"):
-        risk = {"status": "not_run", "query": evidence["risk_query_template"]}
+        risk = {"status": "not_run", "query": evidence["risk_query_template"],
+                "detail": evidence.get("risk_lookup_detail")}
     source = record["source"] if record else case.get("risk_response_source")
     field_evidence = ([evidence["historical_value"]] if evidence.get("historical_value") else [])
     field_evidence.extend(row for row in evidence["parameter_evidence"] if row["state"] != "unknown")
@@ -215,6 +216,7 @@ def _previous_results(old, fresh, selected):
 
 def inspect_case(text, diagnostic):
     result = run(text, diagnostic)
+    result["analysis"] = report_analysis.explain(diagnostic, result)
     now = _clock()
     result.update(run_id=uuid4().hex, version="1", revision=1, inspected_at=now.isoformat())
     with _LOCK:
@@ -253,6 +255,7 @@ def query_step(text, diagnostic, run_id, step_id):
                                            "at": started.isoformat(), "state": step["state"],
                                            "detail": step["detail"], "snapshot": snapshot}]
         _previous_results(previous, result, step_id)
+        result["analysis"] = report_analysis.explain(diagnostic, result)
         result.update(run_id=run_id, version=previous["version"], revision=previous["revision"] + 1,
                       inspected_at=previous["inspected_at"])
         with _LOCK:

@@ -2,9 +2,51 @@
 id: rb_iquant_log_class_cast
 title: 类型转换异常
 steps: []
+finding:
+  source_refs:
+    - "JVM · java.lang.ClassCastException：字节码 checkcast 指令在运行时发现对象实际类型与目标类型不兼容时抛出"
+    - "异常消息格式：'class X cannot be cast to class Y'，含源类型和目标类型全限定名"
+    - "Java 泛型擦除：List/Map 在编译后元素类型为 Object，运行时取出后 checkcast 到声明类型，类型不符即抛出"
+    - "业务代码常见触发点：① Feign/RPC 接口发版后实现类变更；② 集合泛型擦除取值；③ JSON/protobuf 反序列化目标类型错配"
+  impact: "当前请求/任务中断。通常发生在反序列化、集合取值、接口实现类切换处，不影响已落库数据。"
+  cause_branches:
+    - id: A
+      name: 接口/实现类版本不一致（发版导致）
+      condition: "堆栈指向接口调用处，实际实现类与预期类型不匹配"
+      source_logic: |
+        服务发版后接口实现类变更（如新增字段、改变继承结构），
+        调用方缓存的旧类型或旧 stub 强转新类型时 checkcast 失败。
+        特征：报错时点近期有发版，堆栈指向 Feign/RPC/接口调用。
+      entry_evidence: "报错时点近期有发版，堆栈指向 Feign/RPC/接口调用"
+    - id: B
+      name: 集合泛型擦除取值
+      condition: "堆栈指向从集合取值并强转"
+      source_logic: |
+        Java 泛型擦除导致 List/Map 取出 Object 后 checkcast 为错误类型。
+        如 List<String> 实际存了 Integer，取出时 (String) obj 即抛出。
+        堆栈行包含 List.get/Map.get 后紧跟 checkcast。
+      entry_evidence: "堆栈行包含 List.get/Map.get 后紧跟强转"
+    - id: C
+      name: 反序列化目标类型错配
+      condition: "堆栈指向 JSON/protobuf 反序列化处"
+      source_logic: |
+        报文结构与目标类字段类型不匹配（如数字字段收到字符串、嵌套对象收到基本类型），
+        反序列化后 checkcast 失败。堆栈指向 JSON.parse/ProtoBufUtil.deserialize。
+      entry_evidence: "堆栈指向 JSON.parse/ProtoBufUtil.deserialize"
+  pending:
+    - "第一步：从堆栈提取源类型和目标类型（异常消息格式：class X cannot be cast to class Y）"
+    - "第二步：确认报错时点是否有发版（原因 A）或报文变更（原因 C）"
+  recovery:
+    - "原因 A：核对调用方与服务方的接口版本，统一发版或回退至兼容版本"
+    - "原因 B：修正集合泛型声明，取值前用 instanceof 判断"
+    - "原因 C：核对报文字段类型与目标类定义，统一协议版本"
+    - "验证：用原报文/请求复测，确认转换成功"
 default:
-  root: "类型转换异常：{exception}（业务日期 {trade_date}，线程 {thread}），对象实际类型与强制转换目标类型不匹配。"
+  root: "类型转换异常：{exception}。对象实际类型与强制转换目标类型不匹配。直接原因：① 接口版本不一致（发版）；② 集合泛型擦除取值；③ 反序列化类型错配。"
   action:
-    - "根据堆栈确认源类型与目标类型，修正错误的强制转换"
-    - "转换前增加类型判断（instanceof）或使用安全转换"
-    - "核对接口/序列化对象版本是否一致"
+    - "【第一步·定位】从异常消息提取源类型和目标类型（X cannot be cast to Y）。"
+    - "【第二步·判因】近期发版→原因 A；堆栈指向集合取值→原因 B；指向反序列化→原因 C。"
+    - "【原因 A】核对调用方与服务方接口版本，统一发版或回退。"
+    - "【原因 B】修正泛型声明，取值前 instanceof 判断。"
+    - "【原因 C】核对报文字段类型与目标类定义。"
+    - "【验证】用原报文/请求复测，确认转换成功。"

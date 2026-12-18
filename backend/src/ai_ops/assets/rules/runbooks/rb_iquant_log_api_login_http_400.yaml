@@ -7,12 +7,61 @@ id: rb_iquant_log_api_login_http_400
 title: api 调用登录令牌接口收到 HTTP 400
 steps: []
 finding:
+  source_refs:
+    - "ceres_api @ 2ed9cf44c9d0 · LoginHelperImpl.java:27-47（login，表单 POST 到 ks-gateway /oauth/token）"
+    - "下游：ks-gateway /oauth/token（OAuth 令牌接口，返回 400）"
+  impact: 本次令牌请求收到 400，需按实际响应确认登录结果和重试状态。
+  cause_branches:
+    - id: A
+      name: 用户名/密码/grantType 缺失或格式不符
+      condition: "请求参数为空或不符合 OAuth 令牌接口要求"
+      source_logic: |
+        LoginHelperImpl 第 33-35 行：userName、password、grantType 直接取自 gRPC LoginRequest，
+        第 39-41 行加入 MultiValueMap 表单 POST。任一为空或 grantType 不是认证服务支持的值，
+        ks-gateway /oauth/token 返回 400 Bad Request。
+      entry_evidence: "查同链路 INFO 日志 'request body,url:...,userName:...,grantType:...' 确认参数是否为空"
+    - id: B
+      name: 认证服务配置或账号状态异常
+      condition: "参数齐全但认证服务拒绝（账号锁定/密码过期/客户端凭证无效）"
+      source_logic: |
+        第 42 行 restTemplate.exchange 发起 HTTP 调用，ks-gateway 转发到认证服务。
+        400 由认证服务返回，响应体含 error/error_description（如 invalid_grant、bad_credentials）。
+        LoginHelperImpl 第 43 行取 responseEntity.getBody() 即为错误详情。
+      entry_evidence: "核对同次 400 的脱敏错误码和认证端记录。异常时成功路径不会输出响应正文"
+    - id: C
+      name: 网关路由或认证服务不可达
+      condition: "ks-gateway /oauth/token 路由配置错误或认证服务宕机"
+      source_logic: |
+        url 硬编码为 http://ks-gateway/oauth/token（第 36 行）。若 ks-gateway 路由未配置 /oauth/token，
+        或认证服务后端不可达，可能返回 400（而非 502，取决于网关实现）。
+      entry_evidence: "核对同次 400 的脱敏错误码和认证端记录。异常时成功路径不会输出响应正文"
   pending:
-    - "核对令牌接口的 HTTP 响应体及认证服务中对应的拒绝原因。"
+    - "第一步：在同链路 INFO 日志搜 'request body,url' 确认 userName/grantType 是否为空"
+    - "核对同次网关转发结果和认证端脱敏错误码。不能根据响应日志缺失判定网关故障。"
   recovery:
-    - "通过原 gRPC 登录入口确认能收到正常 LoginReply，并在同一条链路确认令牌请求成功。"
+    - "原因 A（参数缺失）：修调用方——gRPC LoginRequest 的 username/password/grantType 应非空校验，grantType 须为认证服务支持的值（如 password）"
+    - "原因 B（账号异常）：联系认证服务运维确认账号状态（锁定/过期/凭证失效），重置后用测试账号验证"
+    - "原因 C（网关/认证服务）：核对 ks-gateway /oauth/token 路由配置；确认认证服务进程存活"
+    - "验证：修复后用 gRPC 登录入口发起 LoginRequest，确认 LoginReply.result 含 access_token"
 default:
-  root: "api 将用户登录参数以表单 POST 到网关的 OAuth 令牌接口时收到了 HTTP 400。需要结合下游的错误码和网关日志判断拒绝原因。"
+  root: "api 将用户登录参数以表单 POST 到 ks-gateway 的 OAuth 令牌接口时收到 HTTP 400。直接原因有三种：① 用户名/密码/grantType 缺失或格式不符；② 认证服务拒绝（账号异常/凭证无效）；③ 网关路由或认证服务不可达。"
   action:
-    - "按报错时间和请求链路查网关或认证服务的错误码及脱敏描述。对照请求的 grant_type、表单字段和当前认证配置。"
-    - "根据下游已确认的拒绝原因修正调用参数或恢复对应配置。使用获准的测试账号验证，记录结果时仅保留状态和脱敏错误码。"
+    - "核对同次网关转发结果和认证端脱敏错误码。不能根据响应日志缺失判定网关故障。"
+    - "核对同次网关转发结果和认证端脱敏错误码。不能根据响应日志缺失判定网关故障。"
+    - "【原因 A·修参数】gRPC LoginRequest 的 username/password/grantType 应非空校验，grantType 须为认证服务支持的值。"
+    - "【原因 B·查账号】联系认证服务运维确认账号状态（锁定/过期/凭证失效），重置后用测试账号验证。"
+    - "【原因 C·查网关】核对 ks-gateway /oauth/token 路由配置；确认认证服务进程存活。"
+    - "【验证】修复后用 gRPC 登录入口发起 LoginRequest，确认 LoginReply.result 含 access_token。"
+
+# A 类技术取证分支，历史样本统计不参与单次诊断。
+technical_cases:
+- id: A21
+  service: api
+  contains: LoginHelperImpl.login(
+  summary: 登录处理器发起令牌请求后收到 HTTP 400，远端拒绝原因未确定。
+  check: 同次关联 LoginHelper、网关与认证端的响应错误码及脱敏字段名。
+  decision: 按接口版本核对 POST 表单编码、必要参数及客户端配置。若网关未转发，先检查请求校验；已转发时以认证服务错误码区分。
+  verify: 授权测试身份按原流程完成登录，网关和认证端状态一致，不输出令牌。
+  source: ceres_api 2ed9cf44c9d0 · LoginHelperImpl.java:31,42 → POST /oauth/token
+  db: 不读取账号、凭据或令牌表。以认证端脱敏响应作为证据。
+  requires: LoginHelperImpl.java:42

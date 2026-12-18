@@ -1,3 +1,4 @@
+import type { PlatformId } from '@/constants/platforms'
 import { http } from './client'
 import type {
   HealthStatus,
@@ -19,6 +20,6 @@ export function getRecords(
     .then((res) => res.data)
 }
 
-export function getRules(): Promise<RulesResponse> {
-  return http.get<RulesResponse>('/v1/rules').then((res) => res.data)
+export function getRules(platform: PlatformId): Promise<RulesResponse> {
+  return http.get<RulesResponse>('/v1/rules', { params: { platform } }).then((res) => res.data)
 }

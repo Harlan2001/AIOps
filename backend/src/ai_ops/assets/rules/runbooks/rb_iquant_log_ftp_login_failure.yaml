@@ -1,12 +1,62 @@
+# iQuant 技术报错 runbook：FTP 客户端登录失败
 id: rb_iquant_log_ftp_login_failure
 title: FTP 客户端登录失败
 steps: []
 finding:
+  source_refs:
+    - "通用 FTP/SFTP 异常：jsch ChannelSftp / FtpUtil 登录失败"
+  impact: 本次登录未成功，文件获取及重试结果需按同一目标核对。
+  cause_branches:
+    - id: A
+      name: 账号/密码错误或已失效
+      condition: "FTP 返回认证失败码（530 等）"
+      source_logic: "配置的 username/password 错误、或账号被锁定/禁用"
+      entry_evidence: "FTP 返回码 530 Login incorrect"
+    - id: B
+      name: FTP 服务端不可达或未启动
+      condition: "连接超时或拒绝"
+      source_logic: "FTP 服务未启动、端口未监听、或网络不可达"
+      entry_evidence: "异常为 ConnectException/SocketTimeoutException"
+    - id: C
+      name: 账号无目录访问权限
+      condition: "登录成功但无法访问目标目录"
+      source_logic: "账号登录成功但无 remoteDir 的读取/列出权限，后续操作失败"
+      entry_evidence: "登录成功但 list/get 抛 Permission denied"
   pending:
-    - "确认 FTP 返回码及后续重试最终结果。"
+    - "第一步：从异常消息提取 FTP 返回码或连接错误"
+    - "第二步：核对账号配置（原因 A）和 FTP 服务状态（原因 B）"
   recovery:
-    - "确认同一个账号的登录以及对应目录的读取或下载成功。"
+    - "原因 A：修正账号密码配置，或联系 FTP 管理员解锁账号"
+    - "原因 B：确认 FTP 服务启动和端口监听，排查网络连通性"
+    - "原因 C：联系 FTP 管理员授予目录访问权限"
+    - "验证：确认同账号登录成功，并能访问目标目录"
 default:
-  root: "RDI 监控客户端的 FTP 登录尝试失败。"
+  root: "FTP 客户端登录失败。直接原因：① 账号/密码错误或失效；② FTP 服务不可达或未启动；③ 账号无目录访问权限。"
   action:
-    - "核对同一轮连接的目标、FTP 返回码、账号有效状态和重试记录。"
+    - "【第一步·定位】从异常消息提取 FTP 返回码或连接错误。"
+    - "【第二步·判因】530→原因 A；连接超时/拒绝→原因 B；登录成功但 Permission denied→原因 C。"
+    - "【原因 A】修正账号密码，或解锁账号。"
+    - "【原因 B】确认 FTP 服务状态和网络连通。"
+    - "【原因 C】授予目录访问权限。"
+    - "【验证】同账号登录成功并访问目标目录。"
+
+# A 类技术取证分支，历史样本统计不参与单次诊断。
+technical_cases:
+- id: A17
+  service: front_credit_lending
+  contains: FTP Client failed login
+  summary: FTP 客户端记录登录失败，尚无证据说明文件不存在。
+  check: 限定 front_credit_lending 的独立连接配置。核对本实例使用的目标、协议、服务端认证时间与脱敏响应码。
+  decision: 有认证响应时按账号状态、配置版本和来源限制核对；无认证记录则回查连接与握手。避免反复尝试导致锁定。
+  verify: 按原实例执行一次授权登录及目录只读验证，核对下轮正常采集。
+  source: rdi.monitor.ftp.FtpClient:146，未找到依赖实现
+  db: 无业务表查询。核对服务端审计，避免把凭据写入报告。
+- id: A18
+  service: front_repo
+  contains: FTP Client failed login
+  summary: FTP 客户端记录登录失败，尚无证据说明文件不存在。
+  check: 限定 front_repo 的独立连接配置。核对本实例使用的目标、协议、服务端认证时间与脱敏响应码。
+  decision: 有认证响应时按账号状态、配置版本和来源限制核对；无认证记录则回查连接与握手。避免反复尝试导致锁定。
+  verify: 按原实例执行一次授权登录及目录只读验证，核对下轮正常采集。
+  source: rdi.monitor.ftp.FtpClient:146，未找到依赖实现
+  db: 无业务表查询。核对服务端审计，避免把凭据写入报告。

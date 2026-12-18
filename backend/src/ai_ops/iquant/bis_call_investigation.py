@@ -290,13 +290,19 @@ def run(call_analysis, *, database_action=None):
                        f"同一子调用记录关联到 resultId={record['result_id']}。"
                        if record else "触发记录待核实，可从候选范围和出站业务标识继续查证。"))
     environment = call_analysis.get("environment")
+    # 手工补充的请求与回包可解释关联范围，不能直接提供查库主键。
+    submitted_only = not record and call_analysis.get("submitted_risk_pair")
     risk_keys = [record] if record else candidates[:20]
+    if submitted_only:
+        risk_keys = []
     risk_params = {f"id_{i}": row["result_id"] for i, row in enumerate(risk_keys)}
     risk_bindings = ",\n    ".join(f":{name}" for name in risk_params)
     risk_sql = _RISK_SQL.format(bindings=f"\n    {risk_bindings}\n", limit=len(risk_params))
     db_step, snapshot = _risk_snapshot(
         risk_keys, risk_sql, risk_params, environment, execute=database_action in ("risk", "all"),
     )
+    if submitted_only:
+        db_step["detail"] = "手工补充的日志仅供分析，请先用授权归档或子调用记录核验 resultId。"
     confirmed_snapshot = next((row for row in snapshot if record and row["result_id"] == record["result_id"]), None)
     steps.append(db_step)
     steps.append(_step("比对参数传递", parameter["status"], parameter["detail"]))
@@ -324,6 +330,7 @@ def run(call_analysis, *, database_action=None):
         "steps": steps, "candidates": candidates,
         "risk_response_source": call_analysis.get("risk_response_source"),
         "risk_lookup": _risk_lookup(db_step, risk_sql, risk_params),
+        "risk_lookup_detail": db_step["detail"],
         "retest_query": call_analysis.get("retest_query"),
         "snapshot": snapshot, "confirmed_snapshot": confirmed_snapshot, "record": record,
         "caller": parameter.get("caller"), "parameter_evidence": parameter.get("evidence", []),

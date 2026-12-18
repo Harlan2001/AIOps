@@ -1,25 +1,35 @@
 :root {
-  color-scheme: light;
-  --brand: #2a78d6;
-  --brand-hover: #1c5cab;
-  --brand-soft: #edf5ff;
-  --page-bg: #f5f7fb;
-  --surface: #ffffff;
-  --surface-subtle: #f8fafc;
-  --text-primary: #172033;
-  --text-secondary: #566174;
-  --text-muted: #687386;
-  --border: #dfe5ed;
-  --border-soft: #e9eef4;
-  --success: #237804;
-  --success-soft: #f0f9eb;
-  --warning: #9a5b00;
-  --warning-soft: #fff8e8;
-  --danger: #c93535;
-  --danger-soft: #fff2f0;
+  color-scheme: dark;
+  --brand: #4c8dff;
+  --brand-hover: #6aa1ff;
+  --brand-soft: rgba(76, 141, 255, 0.14);
+  --brand-border: rgba(76, 141, 255, 0.38);
+  --page-bg: #0d0d0f;
+  --sider-bg: #111113;
+  --surface: #161618;
+  --surface-subtle: #1c1c1f;
+  --surface-2: #212125;
+  --surface-hover: #27272b;
+  --surface-selected: #2a2a2e;
+  --code-bg: #101012;
+  --text-primary: #f5f5f5;
+  --text-secondary: #b4b4bb;
+  --text-muted: #7e7e88;
+  --border: rgba(255, 255, 255, 0.12);
+  --border-soft: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.2);
+  --blue-text: #8ab4ff;
+  --blue-soft: rgba(76, 141, 255, 0.14);
+  --success: #5fd0a0;
+  --success-soft: rgba(95, 208, 160, 0.14);
+  --warning: #e6b566;
+  --warning-soft: rgba(230, 181, 102, 0.14);
+  --danger: #ff8f8f;
+  --danger-soft: rgba(255, 143, 143, 0.14);
   --radius-sm: 8px;
   --radius-md: 12px;
-  --shadow-card: 0 1px 2px rgba(23, 32, 51, 0.03), 0 6px 20px rgba(23, 32, 51, 0.035);
+  --context-bar-height: 42px;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   font-synthesis: none;
 }
@@ -63,13 +73,23 @@ p {
 }
 
 :focus-visible {
-  outline: 3px solid rgba(42, 120, 214, 0.34);
+  outline: 3px solid rgba(76, 141, 255, 0.4);
   outline-offset: 2px;
 }
 
 ::selection {
   color: var(--text-primary);
-  background: #cfe3fb;
+  background: var(--brand-soft);
+}
+
+:is(.session-nav, .composer) :is(input, textarea) {
+  caret-color: var(--text-primary);
+  -webkit-tap-highlight-color: transparent;
+}
+
+:is(.session-nav, .composer) :is(input, textarea)::selection {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.24);
 }
 
 .page-shell {
@@ -83,6 +103,50 @@ p {
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-card);
+}
+
+.monitor-view {
+  --monitor-green: #50efac;
+  --text-secondary: #d7d8e0;
+  --text-muted: #b8b9c5;
+  --surface: #151619;
+}
+
+.monitor-view .page-header .monitor-refresh {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  background: transparent;
+  border: none;
+  border-radius: 50%;
+  color: #fff;
+  font-size: 17px;
+  cursor: pointer;
+}
+
+.monitor-view .page-header .monitor-refresh:hover {
+  background: rgba(255, 255, 255, .1);
+}
+
+.monitor-view .page-header .monitor-refresh:disabled {
+  cursor: progress;
+}
+
+.monitor-view .ant-select .ant-select-selection-placeholder,
+.monitor-view .ant-picker .ant-picker-input input::placeholder,
+.monitor-view .ant-select .ant-select-arrow,
+.monitor-view .ant-picker .ant-picker-suffix {
+  color: #c4c5d0;
+}
+
+@media (max-width: 620px) {
+  .monitor-calendar.ant-picker-dropdown .ant-picker-panels {
+    flex-direction: column;
+    max-height: 65dvh;
+    overflow-y: auto;
+  }
 }
 
 .filter-bar {
@@ -138,6 +202,7 @@ p {
 }
 
 .ant-card {
+  background: var(--surface);
   border-color: var(--border-soft);
   box-shadow: var(--shadow-card);
 }
@@ -166,6 +231,7 @@ p {
 
 .ant-table-wrapper .ant-table {
   color: var(--text-primary);
+  background: transparent;
 }
 
 .ant-table-wrapper .ant-table-thead > tr > th {
@@ -177,15 +243,15 @@ p {
 }
 
 .ant-table-wrapper .ant-table-tbody > tr > td.ant-table-cell-fix-right {
-  background: #ffffff;
+  background: var(--surface);
 }
 
 .ant-table-wrapper .ant-table-tbody > tr.ant-table-row:hover > td.ant-table-cell-fix-right {
-  background: #fafcff;
+  background: var(--surface-subtle);
 }
 
 .ant-table-wrapper .ant-table-thead > tr > th.ant-table-cell-fix-right {
-  background: #f8fafc;
+  background: var(--surface-subtle);
 }
 
 .ant-empty-description {
@@ -196,18 +262,31 @@ p {
   font-variant-numeric: normal;
 }
 
+.ant-popover .ant-popover-inner {
+  background: var(--surface-2);
+}
+
+.ant-modal .ant-modal-content,
+.ant-drawer .ant-drawer-content {
+  background: var(--surface);
+}
+
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
 ::-webkit-scrollbar-thumb {
-  background: #c5cfdb;
+  background: #2c2c31;
   border-radius: 8px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #a9b7c7;
+  background: #3a3a40;
 }
 
 @media (max-width: 640px) {

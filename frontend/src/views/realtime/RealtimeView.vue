@@ -1,26 +1,97 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons-vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { AlertOutlined, BankOutlined, CodeOutlined, CloseCircleOutlined, DownOutlined, FilterOutlined, UpOutlined, EditOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons-vue'
+import { message } from 'ant-design-vue'
 
-import { getRealtimeAlarms, getRealtimeDetail } from '@/api/realtime'
+import MonitorMetrics from '@/components/MonitorMetrics.vue'
+import { useConversations } from '@/stores/conversations'
+import { writeClipboard } from '@/utils/clipboard'
+import { categories, categoryLabel, recordCategory, localDay } from '@/utils/monitoring'
+import { getMonitorSummary, type MonitorSummary, getRealtimeAlarms, getRealtimeDetail } from '@/api/realtime'
+import { annotateDiagnosis, escalateDiagnosis } from '@/api/diagnoses'
 import { getRules } from '@/api/meta'
 import { ApiError } from '@/api/client'
 import PageHeader from '@/components/PageHeader.vue'
-import ResponsiveDrawer from '@/components/ResponsiveDrawer.vue'
 import ResultCard from '@/components/ResultCard.vue'
 import StateBlock from '@/components/StateBlock.vue'
 import StatusTag from '@/components/StatusTag.vue'
-import { REALTIME_SOURCE_LABELS } from '@/constants/sources'
+import { SOURCE_LABELS, REALTIME_SOURCE_LABELS, logSourcesForPlatform, realtimeSourceLabelsForPlatform } from '@/constants/sources'
+import { usePlatformStore } from '@/stores/platform'
 import { formatBusinessDate, formatConfidence, formatDateTime, parseDiagnosisResult } from '@/utils/diagnosis'
 import { ruleTypeLabel } from '@/utils/label'
 import type { DiagLogItem, RuleItem } from '@/types/contract'
 import { useRealtimeLlm } from './useRealtimeLlm'
 
+const triggerLabels: Record<string, string> = { manual: '诊断会话', manual_batch: '批量回放', scheduled: '定时采集' }
 const PAGE_SIZE = 10
 const REFRESH_INTERVAL = 10000
-const viewMode = ref<'anomaly' | 'all'>('anomaly')
+const route = useRoute()
+const router = useRouter()
+const platform = usePlatformStore()
+const scope = ref<'live' | 'history'>('live')
+const historyMode = computed(() => scope.value === 'history')
+const anomalyOnly = ref(true)
+const diagType = ref<string>()
+const dates = ref<[string, string]>()
+const status = ref<'success' | 'error'>()
+const escalated = ref(false)
+const expanded = ref(false)
+const summary = ref<MonitorSummary>()
+const summaryDay = ref(localDay())
+const summaryError = ref('')
+const summaryLoading = ref(false)
+const collectionWarning = computed(() => {
+  const collection = summary.value?.collection
+  if (!collection) return ''
+  if (collection.state === 'disabled') return '当前平台未开启实时采集，统计仅包含已入库的记录。'
+  if (collection.state === 'pending') return '正在等待采集结果，当前统计仅包含已入库的记录。'
+  if (collection.state === 'unavailable') return '采集状态暂不可用，当前统计可能不完整。'
+  const time = formatDateTime(collection.time)
+  if (collection.state === 'stale') return '采集状态已过期，上次采集于 ' + time + '，请检查采集服务。'
+  if (collection.failed) return time + ' 有 ' + collection.failed + ' / ' + collection.total + ' 个采集端点失败，今日统计可能不完整。'
+  return ''
+})
+const sessions = useConversations()
+const metrics = computed(() => [
+  { key: 'total', label: '今日异常', icon: AlertOutlined, color: '#50efac', value: summary.value?.total, hint: '查看今天的实时异常记录' },
+  { key: 'biz', label: '业务异常', icon: BankOutlined, color: '#ffcb83', value: summary.value?.biz, hint: '查看今天的业务异常' },
+  { key: 'technical', label: '技术异常', icon: CodeOutlined, color: '#c6a6fc', value: summary.value?.technical, hint: '查看今天的数据库和技术日志异常' },
+  { key: 'failed', label: '诊断失败', icon: CloseCircleOutlined, color: '#ff9292', value: summary.value?.failed, hint: '查看今天诊断执行失败的异常' },
+])
+async function loadSummary() {
+  if (summaryLoading.value) return
+  const day = localDay()
+  if (day !== summaryDay.value) {
+    summary.value = undefined
+    summaryDay.value = day
+  }
+  summaryLoading.value = true
+  try {
+    summary.value = await getMonitorSummary(platform.line, day)
+    summaryError.value = ''
+  } catch (error) {
+    summaryError.value = error instanceof ApiError && [404, 422].includes(error.status)
+      ? '当前后端不支持今日统计，请检查服务版本'
+      : '今日统计加载失败'
+  } finally {
+    summaryLoading.value = false
+  }
+}
+function refresh(background = false) {
+  void loadSummary()
+  void load(background)
+}
+function showToday(key: string) {
+  const day = summaryDay.value
+  void router.replace({ name: 'realtime', query: {
+    start_date: day, end_date: day, category: ['biz', 'technical'].includes(key) ? key : undefined,
+    diag_status: key === 'failed' ? 'error' : undefined,
+  } })
+}
 const source = ref<string>()
 const diagClass = ref<string>()
+const annotFilter = ref<string>()
 const items = ref<DiagLogItem[]>([])
 const total = ref(0)
 const page = ref(1)
@@ -29,47 +100,84 @@ const backgroundLoading = ref(false)
 const errorMsg = ref('')
 const lastUpdated = ref('')
 const autoRefresh = ref(true)
+const refreshMenu = ref(false)
+const refreshState = computed(() => {
+  if (historyMode.value) return '历史记录仅手动刷新'
+  if (!autoRefresh.value) return '自动刷新已关闭'
+  if (page.value > 1 || detailOpen.value || annotModalOpen.value) return '自动刷新已暂停'
+  return '每 10 秒自动刷新'
+})
 let timer: ReturnType<typeof setInterval> | null = null
 let listGeneration = 0
 let detailGeneration = 0
 
 const rules = ref<RuleItem[]>([])
-const sourceOptions = Object.entries(REALTIME_SOURCE_LABELS).map(([value, label]) => ({ value, label }))
-const classOptions = [
-  { value: 'biz', label: '业务报错' },
-  { value: 'noise', label: '噪音' },
-  { value: 'ora', label: 'DBA 技术错误' },
-  { value: 'other', label: '其他/未识别' },
-]
-const hasFilters = computed(() => Boolean(source.value || diagClass.value))
-const emptyDescription = computed(() => {
-  if (hasFilters.value) return '没有符合当前来源和分类的记录，请调整筛选'
-  return viewMode.value === 'anomaly'
-    ? '暂无真实异常。Dimple 或 iQuant 产生需要关注的报错或告警后会显示在这里。'
-    : '当前没有实时落库记录'
+const ruleOptions = computed(() => [
+  { value: '__missing__', label: '未识别类型' },
+  ...rules.value.map(rule => ({ value: rule.id, label: rule.title })),
+])
+const sourceOptions = computed(() => {
+  const options = historyMode.value
+    ? logSourcesForPlatform(platform.platform).map(item => ({ value: item.id, label: item.label }))
+    : Object.entries(realtimeSourceLabelsForPlatform(platform.platform)).map(([value, label]) => ({ value, label }))
+  for (const rule of rules.value) {
+    if (rule.id.startsWith('iquant_log_')) options.push({ value: rule.id, label: rule.title })
+  }
+  return options
 })
-
-const columns = [
-  { title: 'ID', dataIndex: 'id', width: 80, responsive: ['md'] },
-  { title: '业务日期', dataIndex: 'business_date', width: 120, responsive: ['sm'] },
-  { title: '来源', dataIndex: 'source', width: 140 },
-  { title: '预警内容', dataIndex: 'error_text', width: 320, ellipsis: true },
-  { title: '分类', dataIndex: 'diag_class', width: 130 },
-  { title: '诊断类型', dataIndex: 'diag_type', width: 150 },
-  { title: '根因摘要', dataIndex: 'root_cause', width: 280, ellipsis: true },
-  { title: '置信度', dataIndex: 'confidence', width: 100 },
-  { title: '诊断状态', dataIndex: 'diag_status', width: 120 },
-  { title: '操作', key: 'action', width: 110, fixed: 'right' as const },
+const annotOptions = [
+  { value: 'correct', label: '已标正确' },
+  { value: 'wrong', label: '已标错误' },
 ]
+const extraCount = computed(() => [diagType.value, status.value, annotFilter.value, escalated.value].filter(Boolean).length)
+const hasFilters = computed(() => Boolean(historyMode.value || source.value || diagClass.value || dates.value || extraCount.value || !anomalyOnly.value))
+const emptyDescription = computed(() => hasFilters.value ? '没有符合筛选条件的记录' : '当前平台暂无实时异常')
 
-const drawerOpen = ref(false)
+const detailOpen = ref(false)
 const detail = ref<DiagLogItem | null>(null)
 const detailLoading = ref(false)
 const detailError = ref('')
 const activeDetailId = ref<number | null>(null)
 const llmSection = ref<HTMLElement | null>(null)
 const parsed = computed(() => parseDiagnosisResult(detail.value?.result_json))
-const parsedResult = computed(() => parsed.value.result)
+const parsedResult = computed(() => {
+  const result = parsed.value.result
+  return result && typeof result.source === 'string' && (result.rule_res || result.answer) ? result : null
+})
+const rawText = computed(() => parsedResult.value?.text || detail.value?.error_text || '')
+async function copyLog() {
+  try {
+    await writeClipboard(rawText.value)
+    message.success('已复制原始报错')
+  } catch {
+    message.error('复制失败，请手动选择日志文本')
+  }
+}
+
+function recordSummary(item: DiagLogItem) {
+  const primary = (item.error_text || item.root_cause || '').trim()
+  const root = item.root_cause?.trim()
+  if (root && root !== primary) return root
+  const type = item.diag_type && ruleTypeLabel(item.diag_type, rules.value)
+  return primary && type !== primary ? type : ''
+}
+function enterConversation(restart = false) {
+  const row = detail.value
+  if (!row || !rawText.value) return
+  const snapshot = parsedResult.value
+  sessions.openRecord(row.id, rawText.value, row.business_date || undefined,
+    !restart && snapshot ? { ...snapshot, text: rawText.value, ldate: snapshot.ldate || row.business_date || '' } : undefined)
+  void router.push({ name: 'diagnose' })
+}
+
+// 人工标注（原先只在历史诊断页提供，迁移到实时监控后保留在详情与列表中）。
+const annotModalOpen = ref(false)
+const annotTarget = ref<DiagLogItem | null>(null)
+const annotStatus = ref<'correct' | 'wrong'>('correct')
+const correctAnswer = ref('')
+const annotator = ref('')
+const submitLoading = ref(false)
+const annotErrors = reactive({ annotator: '', correctAnswer: '', form: '' })
 
 const {
   llmEnabled,
@@ -79,19 +187,77 @@ const {
   llmNotice,
   onLlmToggle,
   resetLlm,
-} = useRealtimeLlm(detail)
+} = useRealtimeLlm(detail, (id, config) =>
+  escalateDiagnosis(id, { ...config, params: { platform: platform.platform } }),
+)
+
+function readQuery() {
+  const q = route.query
+  const field = (key: string) => typeof q[key] === 'string' && q[key] ? q[key] as string : undefined
+  scope.value = q.view === 'history' ? 'history' : 'live'
+  anomalyOnly.value = historyMode.value ? q.anomaly_only === 'true' : q.view !== 'all'
+  status.value = q.diag_status === 'error' || q.diag_status === 'success' ? q.diag_status : undefined
+  escalated.value = q.escalated === 'true'
+  source.value = field('source')
+  diagClass.value = field('category') ?? (q.diag_class === 'ora' ? 'technical' : field('diag_class'))
+  diagType.value = field('diag_type')
+  annotFilter.value = field('annot_status')
+  if (extraCount.value) expanded.value = true
+  const start = field('start_date')
+  const end = field('end_date')
+  dates.value = start && end && /^\d{8}$/.test(start) && /^\d{8}$/.test(end) && start <= end ? [start, end] : undefined
+  const requested = Number(q.page)
+  page.value = Number.isSafeInteger(requested) && requested > 0 ? requested : 1
+}
+
+function syncQuery() {
+  void router.replace({ name: 'realtime', query: {
+    view: historyMode.value ? 'history' : anomalyOnly.value ? 'anomaly' : 'all',
+    source: source.value, category: diagClass.value, diag_type: diagType.value,
+    diag_status: status.value, escalated: escalated.value ? 'true' : undefined,
+    annot_status: annotFilter.value, start_date: dates.value?.[0], end_date: dates.value?.[1],
+    anomaly_only: historyMode.value && anomalyOnly.value ? 'true' : undefined,
+    page: page.value > 1 ? String(page.value) : undefined,
+  } })
+}
+
+// 详情链接的开关不重新拉取列表，保留分页、筛选和滚动位置。
+const filterKey = computed(() => {
+  const query = { ...route.query }
+  delete query.id
+  return JSON.stringify(query)
+})
+watch(filterKey, () => {
+  if (route.name !== 'realtime') return
+  readQuery()
+  items.value = []
+  total.value = 0
+  lastUpdated.value = ''
+  void load(false)
+}, { immediate: true })
+
+watch(() => route.query.id, value => {
+  if (route.name !== 'realtime') return
+  const id = Number(value)
+  if (Number.isSafeInteger(id) && id > 0) {
+    detailOpen.value = true
+    void loadDetail(id)
+  } else if (detailOpen.value) {
+    closeDetail()
+  }
+}, { immediate: true })
 
 onMounted(() => {
+  void loadSummary()
   void loadRules()
-  void load(false)
   startTimer()
 })
 
 async function loadRules() {
   try {
-    rules.value = (await getRules()).rules
+    rules.value = (await getRules(platform.platform)).rules
   } catch {
-    // 类型标题不可用时回退为 id，不阻塞实时异常主流程。
+    // 类型标题不可用时回退为 id，不阻塞实时监控主流程。
     rules.value = []
   }
 }
@@ -112,10 +278,20 @@ async function load(background = false) {
     const response = await getRealtimeAlarms(
       (page.value - 1) * PAGE_SIZE,
       PAGE_SIZE,
-      viewMode.value === 'anomaly',
-      { source: source.value, diag_class: diagClass.value },
+      anomalyOnly.value,
+      {
+        source: source.value, category: diagClass.value, diag_status: status.value,
+        escalated: escalated.value || undefined, missing_type: diagType.value === '__missing__',
+        annot_status: annotFilter.value, line: platform.line,
+        history: historyMode.value, diag_type: diagType.value === '__missing__' ? undefined : diagType.value, start_date: dates.value?.[0], end_date: dates.value?.[1],
+      },
     )
     if (requestGeneration !== listGeneration) return
+    const lastPage = Math.max(1, Math.ceil(response.total / PAGE_SIZE))
+    if (page.value > lastPage) {
+      changePage(lastPage)
+      return
+    }
     items.value = response.items
     total.value = response.total
     errorMsg.value = ''
@@ -136,7 +312,7 @@ async function load(background = false) {
 function startTimer() {
   stopTimer()
   timer = setInterval(() => {
-    if (autoRefresh.value && page.value === 1 && !loading.value) void load(true)
+    if (!historyMode.value && !detailOpen.value && !annotModalOpen.value && autoRefresh.value && page.value === 1 && !loading.value && !document.hidden) refresh(true)
   }, REFRESH_INTERVAL)
 }
 
@@ -153,37 +329,30 @@ function onAutoRefreshChange(enabled: boolean) {
   else stopTimer()
 }
 
-function onViewModeChange() {
-  page.value = 1
-  void load(false)
-}
-
 function onFilterChange() {
   page.value = 1
-  void load(false)
+  syncQuery()
+}
+
+function changeScope() {
+  source.value = undefined
+  onFilterChange()
 }
 
 function resetFilters() {
-  source.value = undefined
-  diagClass.value = undefined
-  page.value = 1
-  void load(false)
+  expanded.value = false
+  void router.replace({ name: 'realtime', query: {} })
 }
 
-function onTableChange(pagination: { current?: number }) {
-  const nextPage = pagination.current ?? 1
-  if (nextPage === page.value) return
+function changePage(nextPage: number) {
   page.value = nextPage
-  void load(false)
-}
-
-function onMobilePageChange(nextPage: number) {
-  onTableChange({ current: nextPage })
+  syncQuery()
+  document.querySelector('.monitor-panel')?.scrollIntoView({ block: 'start' })
 }
 
 function sourceLabel(value?: string | null) {
   if (!value) return '—'
-  return REALTIME_SOURCE_LABELS[value] ?? value
+  return REALTIME_SOURCE_LABELS[value] ?? SOURCE_LABELS[value] ?? rules.value.find(rule => rule.id === value)?.title ?? value
 }
 
 async function loadDetail(id: number) {
@@ -194,7 +363,7 @@ async function loadDetail(id: number) {
   detail.value = null
   resetLlm()
   try {
-    const response = await getRealtimeDetail(id)
+    const response = await getRealtimeDetail(id, platform.platform)
     if (requestGeneration !== detailGeneration) return
     detail.value = response
   } catch (error) {
@@ -206,16 +375,58 @@ async function loadDetail(id: number) {
 }
 
 function openDetail(record: DiagLogItem) {
-  drawerOpen.value = true
-  void loadDetail(record.id)
+  void router.replace({ name: 'realtime', query: { ...route.query, id: String(record.id) } })
+}
+
+function openAnnot(record: DiagLogItem) {
+  annotTarget.value = record
+  annotStatus.value = record.annot_status === 'wrong' ? 'wrong' : 'correct'
+  correctAnswer.value = record.correct_answer ?? ''
+  annotator.value = platform.signature || record.annotator || ''
+  annotErrors.annotator = ''
+  annotErrors.correctAnswer = ''
+  annotErrors.form = ''
+  annotModalOpen.value = true
+}
+
+async function submitAnnot() {
+  annotErrors.annotator = annotator.value.trim() ? '' : '请填写标注人'
+  annotErrors.correctAnswer = annotStatus.value === 'wrong' && !correctAnswer.value.trim() ? '标记为错误时请填写正确答案' : ''
+  annotErrors.form = ''
+  if (annotErrors.annotator || annotErrors.correctAnswer || !annotTarget.value) return
+
+  submitLoading.value = true
+  const target = annotTarget.value
+  const changes = {
+    annot_status: annotStatus.value,
+    correct_answer: annotStatus.value === 'wrong' ? correctAnswer.value.trim() : null,
+    annotator: annotator.value.trim(),
+  }
+  try {
+    await annotateDiagnosis(target.id, changes, platform.platform)
+    message.success('标注已保存')
+    annotModalOpen.value = false
+    items.value = items.value.map((item) => item.id === target.id ? { ...item, ...changes } : item)
+    if (detail.value?.id === target.id) detail.value = { ...detail.value, ...changes }
+    void load(true)
+  } catch (error) {
+    annotErrors.form = error instanceof ApiError ? `标注保存失败：${error.message}` : '标注保存失败，请稍后重试'
+  } finally {
+    submitLoading.value = false
+  }
 }
 
 function closeDetail() {
-  drawerOpen.value = false
+  detailOpen.value = false
   detailGeneration += 1
   detailLoading.value = false
   detail.value = null
   resetLlm()
+  if (route.query.id !== undefined) {
+    const query = { ...route.query }
+    delete query.id
+    void router.replace({ name: 'realtime', query })
+  }
 }
 
 function retryDetail() {
@@ -229,137 +440,107 @@ function scrollToLlm() {
 </script>
 
 <template>
-  <div class="page-shell">
-    <PageHeader
-      title="实时异常"
-      description="查看 Dimple 与 iQuant 采集并落库的诊断记录。页面只负责刷新已保存的数据，实际采集频率由后端调度配置决定。"
-    >
+  <div class="page-shell monitor-view">
+    <PageHeader title="实时监控">
       <template #extra>
-        <a-button :loading="loading && !backgroundLoading" @click="load(false)"><ReloadOutlined /> 立即刷新</a-button>
+        <div class="refresh-control" role="group" aria-label="刷新控制" @keydown.esc="refreshMenu = false">
+          <button type="button" class="monitor-refresh" :disabled="loading || summaryLoading"
+            aria-label="刷新实时监控" :title="lastUpdated ? '立即刷新 · 上次更新 ' + lastUpdated : '立即刷新'" @click="refresh()">
+            <ReloadOutlined :spin="loading && !backgroundLoading" />
+          </button>
+          <a-popover v-model:open="refreshMenu" trigger="click" placement="bottomRight">
+            <template #content>
+              <div class="refresh-popover" @keydown.esc="refreshMenu = false">
+                <div v-if="!historyMode">
+                  <span>每 10 秒自动刷新</span>
+                  <a-switch size="small" :checked="autoRefresh" aria-label="自动刷新" @change="onAutoRefreshChange" />
+                </div>
+                <span v-else>{{ refreshState }}</span>
+                <small>{{ lastUpdated ? '上次更新 ' + lastUpdated : '尚未更新' }}</small>
+              </div>
+            </template>
+            <button type="button" class="refresh-settings" :aria-expanded="refreshMenu" :aria-label="'刷新设置，' + refreshState" :title="refreshState">
+              <i v-if="!historyMode" :class="{ active:autoRefresh && page === 1, paused:autoRefresh && page > 1 }"></i>
+              <DownOutlined />
+            </button>
+          </a-popover>
+        </div>
       </template>
     </PageHeader>
-
-    <section class="realtime-controls surface-card" aria-label="实时记录筛选">
-      <div class="mode-row">
-        <a-radio-group v-model:value="viewMode" option-type="button" button-style="solid" @change="onViewModeChange">
-          <a-radio-button value="anomaly">真实异常</a-radio-button>
-          <a-radio-button value="all">全部记录</a-radio-button>
-        </a-radio-group>
-        <span class="mode-description">
-          {{ viewMode === 'anomaly' ? '排除正常行情、持仓、资金等业务数据' : '包含业务数据，便于核对异常过滤结果' }}
-        </span>
+    <MonitorMetrics :metrics="metrics" :loading="summaryLoading && !summary" @select="showToday" />
+    <a-alert v-if="summaryError" class="list-alert" type="warning" show-icon
+      :message="summary ? summaryError + '，仍显示上次数据' : summaryError">
+      <template #action><a-button size="small" @click="loadSummary">重试</a-button></template>
+    </a-alert>
+    <a-alert v-else-if="collectionWarning" class="list-alert" type="warning" show-icon :message="collectionWarning" />
+    <p v-else-if="summary?.total === 0" class="scope-note">
+      今日尚无实时异常记录。<template v-if="!hasFilters && page === 1 && items[0]?.business_date">最近一条异常的业务日期为 {{ formatBusinessDate(items[0].business_date) }}。</template>
+    </p>
+    <section class="monitor-panel">
+      <div class="panel-title">
+        <h2>{{ historyMode ? '诊断历史' : '实时记录' }} <small>{{ loading && !items.length || errorMsg && !items.length ? '—' : total.toLocaleString() + ' 条' }}</small></h2>
+        <a-checkbox v-model:checked="anomalyOnly" @change="onFilterChange">仅看异常</a-checkbox>
       </div>
       <div class="filter-row">
-        <a-select
-          v-model:value="source"
-          allow-clear
-          show-search
-          option-filter-prop="label"
-          :options="sourceOptions"
-          placeholder="全部实时来源"
-          class="source-filter"
-          @change="onFilterChange"
-        />
-        <a-select
-          v-model:value="diagClass"
-          allow-clear
-          :options="classOptions"
-          placeholder="全部分类"
-          class="class-filter"
-          @change="onFilterChange"
-        />
-        <a-button v-if="hasFilters" type="text" @click="resetFilters">重置筛选</a-button>
-        <div class="refresh-control">
-          <a-switch :checked="autoRefresh" size="small" @change="onAutoRefreshChange" />
-          <span>10 秒自动刷新</span>
-          <span class="update-time">{{ loading ? '正在更新' : lastUpdated ? `更新于 ${lastUpdated}` : '尚未更新' }}</span>
+        <a-select v-model:value="scope" aria-label="记录范围" @change="changeScope"
+          :options="[{value:'live', label:'实时采集'}, {value:'history', label:'诊断历史（全部）'}]" />
+        <a-select v-model:value="source" allow-clear show-search option-filter-prop="label" :options="sourceOptions"
+          placeholder="全部来源" aria-label="来源" @change="onFilterChange" />
+        <a-select v-model:value="diagClass" allow-clear :options="categories" placeholder="全部分类" aria-label="异常分类" @change="onFilterChange" />
+        <a-range-picker v-model:value="dates" popup-class-name="monitor-calendar" value-format="YYYYMMDD" format="YYYY-MM-DD"
+          :placeholder="['起始业务日期','结束业务日期']" @change="onFilterChange" />
+        <div class="filter-buttons">
+          <a-button type="text" :aria-expanded="expanded" @click="expanded = !expanded">
+            <FilterOutlined />更多{{ extraCount ? ' (' + extraCount + ')' : '' }}<UpOutlined v-if="expanded"/><DownOutlined v-else/>
+          </a-button>
+          <a-button v-if="hasFilters" type="text" @click="resetFilters">重置</a-button>
         </div>
       </div>
-      <p v-if="page > 1" class="paused-note">当前不在第一页，自动刷新已暂停；返回第一页后恢复。</p>
+      <div v-if="expanded" class="filter-row secondary">
+        <a-select v-model:value="diagType" allow-clear show-search option-filter-prop="label" :options="ruleOptions"
+          placeholder="全部诊断类型" aria-label="诊断类型" @change="onFilterChange" />
+        <a-select v-model:value="status" allow-clear :options="[{value:'success',label:'诊断完成'},{value:'error',label:'诊断失败'}]"
+          placeholder="全部诊断状态" aria-label="诊断状态" @change="onFilterChange" />
+        <a-select v-model:value="annotFilter" allow-clear :options="annotOptions" placeholder="全部标注状态" aria-label="标注状态" @change="onFilterChange" />
+        <a-checkbox v-model:checked="escalated" @change="onFilterChange">仅模型升级</a-checkbox>
+      </div>
+      <p v-if="historyMode" class="scope-note">包含当前平台的实时采集、手动诊断{{ platform.isIquant ? '' : '和批量回放' }}，按业务日期查询。</p>
+      <p v-else-if="page > 1 && autoRefresh" class="scope-note">翻页时暂停自动刷新，返回第一页后恢复。</p>
+      <a-alert v-if="errorMsg && items.length" type="warning" show-icon :message="errorMsg + '，仍显示上次成功获取的记录'" class="list-alert" />
+      <StateBlock v-if="loading && !items.length" loading :loading-rows="6" />
+      <StateBlock v-else-if="errorMsg && !items.length" :error="errorMsg" @retry="refresh()" />
+      <a-empty v-else-if="!items.length" :description="emptyDescription">
+        <a-button v-if="hasFilters" @click="resetFilters">清除筛选</a-button>
+      </a-empty>
+      <template v-else>
+        <div class="record-row column-labels" aria-hidden="true">
+          <span>诊断时间</span><span>来源</span><span>报错 / 诊断摘要</span><span>分类</span><span>操作</span>
+        </div>
+        <article v-for="item in items" :key="item.id" class="record-row record" @click="openDetail(item)">
+          <div class="time"><strong>{{ formatDateTime(item.created_at).split(' ').pop() }}</strong>
+            <small :title="'业务日期 ' + formatBusinessDate(item.business_date)">{{ formatDateTime(item.created_at).split(' ')[0] }}</small></div>
+          <div class="origin"><strong :title="sourceLabel(item.source)">{{ sourceLabel(item.source) }}</strong>
+            <small>{{ triggerLabels[item.trigger_type] || item.trigger_type }}</small></div>
+          <div class="summary">
+            <strong :title="item.error_text || undefined">{{ item.error_text || item.root_cause || ruleTypeLabel(item.diag_type, rules) }}</strong>
+            <small v-if="recordSummary(item)" :title="recordSummary(item) || undefined">{{ recordSummary(item) }}</small>
+          </div>
+          <div class="kind">
+            <span :class="recordCategory(item)">{{ categoryLabel(recordCategory(item)) }}</span>
+            <small v-if="item.diag_status === 'error'" class="failure">诊断失败</small>
+          </div>
+          <div class="actions">
+            <button type="button" @click.stop="openDetail(item)">详情</button>
+            <button type="button" @click.stop="openAnnot(item)">{{ item.annot_status ? '已标注' : '标注' }}</button>
+          </div>
+        </article>
+        <a-pagination v-if="total > PAGE_SIZE" :current="page" :total="total" :page-size="PAGE_SIZE"
+          :show-size-changer="false" show-less-items size="small" @change="changePage" />
+      </template>
     </section>
 
-    <a-alert
-      v-if="errorMsg && items.length"
-      type="warning"
-      show-icon
-      :message="errorMsg"
-      description="本次刷新失败，表格保留上次成功数据，可能不是最新状态。"
-      class="list-alert"
-    />
-    <a-alert
-      v-else-if="loading && !backgroundLoading && items.length"
-      type="info"
-      show-icon
-      message="正在更新列表，当前保留上次成功数据"
-      class="list-alert"
-    />
-
-    <a-card class="realtime-table-card">
-      <template #title>{{ viewMode === 'anomaly' ? '异常记录' : '全部落库记录' }}</template>
-      <template #extra><span class="record-count">共 {{ total }} 条</span></template>
-      <StateBlock v-if="loading && !items.length" loading :loading-rows="7" />
-      <StateBlock v-else-if="errorMsg && !items.length" :error="errorMsg" @retry="load(false)" />
-      <a-empty v-else-if="!items.length" :description="emptyDescription" />
-      <div v-else class="responsive-records">
-        <div class="desktop-records">
-          <a-table
-            :columns="columns"
-            :data-source="items"
-            row-key="id"
-            :scroll="{ x: 1520 }"
-            :pagination="{ current: page, pageSize: PAGE_SIZE, total, showSizeChanger: false }"
-            @change="onTableChange"
-          >
-            <template #bodyCell="{ column, record }">
-              <span v-if="column.dataIndex === 'business_date'">{{ formatBusinessDate(record.business_date) }}</span>
-              <span v-else-if="column.dataIndex === 'source'">{{ sourceLabel(record.source) }}</span>
-              <span v-else-if="column.dataIndex === 'error_text'" class="cell-text" :title="record.error_text">{{ record.error_text || '—' }}</span>
-              <StatusTag v-else-if="column.dataIndex === 'diag_class'" :status="record.diag_class" />
-              <span v-else-if="column.dataIndex === 'diag_type'">{{ ruleTypeLabel(record.diag_type, rules) }}</span>
-              <span v-else-if="column.dataIndex === 'root_cause'" class="cell-text" :title="record.root_cause">{{ record.root_cause || '—' }}</span>
-              <span v-else-if="column.dataIndex === 'confidence'" class="numeric-cell">{{ formatConfidence(record.confidence) }}</span>
-              <StatusTag
-                v-else-if="column.dataIndex === 'diag_status'"
-                :status="record.diag_status"
-                :label="record.diag_status === 'success' ? '诊断完成' : '诊断失败'"
-                :tone="record.diag_status === 'success' ? 'success' : 'error'"
-              />
-              <a-button v-else-if="column.key === 'action'" type="link" size="small" @click="openDetail(record)">查看详情</a-button>
-            </template>
-          </a-table>
-        </div>
-        <div class="mobile-records">
-          <article v-for="record in items" :key="record.id" class="mobile-record-card">
-            <button type="button" class="mobile-record-main" @click="openDetail(record)">
-              <span class="mobile-record-top">
-                <span class="mobile-record-source">{{ sourceLabel(record.source) }} · #{{ record.id }}</span>
-                <StatusTag
-                  :status="record.diag_status"
-                  :label="record.diag_status === 'success' ? '诊断完成' : '诊断失败'"
-                  :tone="record.diag_status === 'success' ? 'success' : 'error'"
-                />
-              </span>
-              <strong>{{ ruleTypeLabel(record.diag_type, rules) }}</strong>
-              <span class="mobile-record-description">{{ record.root_cause || record.error_text || '暂无根因摘要' }}</span>
-              <span class="mobile-record-meta">{{ formatBusinessDate(record.business_date) }} · 置信度 {{ formatConfidence(record.confidence) }}</span>
-              <span class="mobile-record-action">查看完整诊断 <span aria-hidden="true">→</span></span>
-            </button>
-          </article>
-          <a-pagination
-            v-if="total > PAGE_SIZE"
-            simple
-            size="small"
-            :current="page"
-            :page-size="PAGE_SIZE"
-            :total="total"
-            :show-size-changer="false"
-            @change="onMobilePageChange"
-          />
-        </div>
-      </div>
-    </a-card>
-
-    <ResponsiveDrawer v-model:open="drawerOpen" title="实时诊断详情" :width="820" @close="closeDetail">
+    <a-modal :open="detailOpen" title="诊断详情" centered :width="920" :footer="null"
+      :body-style="{ maxHeight: '75dvh', overflowY: 'auto', paddingRight: '6px' }" @cancel="closeDetail">
       <StateBlock v-if="detailLoading" loading :loading-rows="8" />
       <StateBlock
         v-else-if="detailError"
@@ -380,31 +561,47 @@ function scrollToLlm() {
               :tone="detail.diag_status === 'success' ? 'success' : 'error'"
             />
           </div>
-          <p>{{ detail.root_cause || '暂无根因摘要，请查看下方原始报错。' }}</p>
+
           <dl class="detail-meta">
             <div><dt>业务日期</dt><dd>{{ formatBusinessDate(detail.business_date) }}</dd></div>
             <div><dt>诊断时间</dt><dd>{{ formatDateTime(detail.created_at) }}</dd></div>
+            <div><dt>触发方式</dt><dd>{{ triggerLabels[detail.trigger_type] || detail.trigger_type }} · {{ detail.input_mode === 'text' ? '文本' : '记录取数' }}</dd></div>
             <div><dt>诊断路径</dt><dd>{{ detail.diag_path || '—' }}</dd></div>
             <div><dt>历史升级</dt><dd>{{ detail.escalated ? '实际升级过' : '未升级' }}</dd></div>
           </dl>
-          <a-button type="text" size="small" @click="scrollToLlm"><ThunderboltOutlined /> 前往按需大模型预览</a-button>
+          <div class="annotation-summary">
+            <StatusTag :status="detail.annot_status || 'unannotated'" />
+            <span v-if="detail.annotator">{{ detail.annotator }}<template v-if="detail.annotated_at"> · {{ formatDateTime(detail.annotated_at) }}</template></span>
+            <a-button size="small" @click="openAnnot(detail)"><EditOutlined /> {{ detail.annot_status ? '修改标注' : '添加标注' }}</a-button>
+          </div>
+          <p v-if="detail.annot_status === 'wrong' && detail.correct_answer" class="correct-answer"><strong>人工正确答案：</strong>{{ detail.correct_answer }}</p>
+          <details v-if="rawText" class="raw-log">
+            <summary>原始报错</summary>
+            <pre>{{ rawText }}</pre>
+            <a-button size="small" @click="copyLog">复制原始报错</a-button>
+          </details>
+          <div class="detail-actions">
+            <a-button class="mint" :disabled="!rawText" @click="enterConversation()">{{ parsedResult ? '进入诊断会话' : '带入日志诊断' }}</a-button>
+            <a-button v-if="parsedResult" :disabled="!rawText" @click="enterConversation(true)">重新诊断</a-button>
+            <a-button type="text" @click="scrollToLlm"><ThunderboltOutlined />模型分析预览</a-button>
+          </div>
         </section>
 
         <a-alert
-          v-if="parsed.error"
+          v-if="!parsedResult"
           type="warning"
           show-icon
-          :message="parsed.error"
+          :message="parsed.error || '诊断快照不完整'"
           description="已保存的来源、日期、根因摘要仍可参考；完整动作与证据暂不可展示。"
           class="snapshot-alert"
         />
-        <ResultCard v-if="parsedResult" :result="parsedResult" />
+        <ResultCard v-if="parsedResult" :result="parsedResult" :show-input="false" />
         <section v-else class="fallback-detail">
           <h3>已保存的摘要</h3>
           <dl class="report-fallback">
             <div><dt>根因摘要</dt><dd>{{ detail.root_cause || '—' }}</dd></div>
             <div><dt>置信度</dt><dd>{{ formatConfidence(detail.confidence) }}</dd></div>
-            <div><dt>原始报错</dt><dd>{{ detail.error_text || '—' }}</dd></div>
+
           </dl>
         </section>
 
@@ -442,74 +639,112 @@ function scrollToLlm() {
           </div>
         </section>
       </template>
-    </ResponsiveDrawer>
+    </a-modal>
+
+    <a-modal
+      v-model:open="annotModalOpen"
+      :title="annotTarget?.annot_status ? '修改人工标注' : '添加人工标注'"
+      :confirm-loading="submitLoading"
+      ok-text="保存标注"
+      cancel-text="取消"
+      @ok="submitAnnot"
+    >
+      <a-form layout="vertical" @submit.prevent="submitAnnot">
+        <a-alert v-if="annotErrors.form" type="error" show-icon :message="annotErrors.form" class="annot-alert" />
+        <a-form-item label="标注结论" required>
+          <a-radio-group v-model:value="annotStatus" @change="annotErrors.correctAnswer = ''">
+            <a-radio value="correct">标记为正确</a-radio>
+            <a-radio value="wrong">标记为错误</a-radio>
+          </a-radio-group>
+          <p class="annot-help">这是你对诊断结论的人工评价，不会重新执行诊断。</p>
+        </a-form-item>
+        <a-form-item label="标注人" required :validate-status="annotErrors.annotator ? 'error' : ''" :help="annotErrors.annotator">
+          <a-input v-model:value="annotator" placeholder="请输入姓名或工号" @input="annotErrors.annotator = ''" />
+        </a-form-item>
+        <a-form-item v-if="annotStatus === 'wrong'" label="正确答案" required :validate-status="annotErrors.correctAnswer ? 'error' : ''" :help="annotErrors.correctAnswer">
+          <a-textarea v-model:value="correctAnswer" :rows="4" placeholder="请填写正确结论或建议处理方式" @input="annotErrors.correctAnswer = ''" />
+        </a-form-item>
+      </a-form>
+    </a-modal>
   </div>
 </template>
 
 <style scoped>
-.realtime-controls {
-  margin-bottom: 20px;
-  padding: 16px;
+.monitor-panel { background:var(--surface); border-radius:16px; border:1px solid var(--border); padding:20px 22px; }
+.panel-title,.filter-buttons,.detail-actions,.actions { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.scope-note { font-size:13px; color:var(--text-secondary); }
+.monitor-view :deep(.page-header) { flex-direction:row; align-items:center; margin-bottom:18px; }
+.monitor-view :deep(.page-actions) { width:auto; }
+.monitor-view :deep(.page-heading h1) { margin:0; }
+.refresh-control { display:flex; align-items:center; padding:1px 3px; border-radius:18px; background:var(--surface); border:1px solid var(--border); }
+.refresh-settings { display:flex; align-items:center; padding:0 8px 0 4px; gap:7px; height:32px; border:0; background:transparent; color:#dddde5; font-size:11px; cursor:pointer; }
+.refresh-settings i { width:6px; height:6px; border-radius:50%; background:#93939a; }
+.refresh-settings .active {background:var(--monitor-green); box-shadow:0 0 7px #50efac66;}
+.refresh-settings .paused {background:#ffc369;}
+.refresh-popover { width:184px; font-size:13px; }
+.refresh-popover div { display:flex; align-items:center; justify-content:space-between; }
+.refresh-popover small {display:block; margin-top:8px; color:#c1c1ca; font-size:12px;}
+.refresh-popover :deep(.ant-switch-checked) {background:#15c981;}
+.monitor-panel :deep(.ant-checkbox-checked .ant-checkbox-inner) { background:var(--monitor-green); border-color:var(--monitor-green); }
+.monitor-panel :deep(.ant-checkbox-checked .ant-checkbox-inner::after) { border-color:#083321; }
+.mint.ant-btn:enabled { background:#50efac; color:#062a1a; font-weight:600; border-color:transparent; box-shadow:none; }
+.mint.ant-btn:enabled:hover { background:#8bffce; color:#11261f; }
+.panel-title { justify-content:space-between; margin-bottom:16px; }
+.panel-title h2 { font-size:17px; font-weight:600; margin:0; }
+.panel-title small { font-size:13px; font-weight:400; color:var(--text-secondary); margin-left:8px; }
+.filter-row { display:grid; grid-template-columns:minmax(126px,1fr) minmax(130px,1.35fr) minmax(115px,.95fr) minmax(244px,1.9fr) auto; align-items:center; gap:10px; margin-bottom:16px; }
+.filter-row > * { min-width:0; }
+.filter-buttons {gap:2px;}
+.filter-buttons .ant-btn { padding-inline:6px; }
+.secondary { grid-template-columns:2fr 1fr 1fr auto; }
+.scope-note { margin-bottom:16px; }
+.list-alert { margin-bottom:14px; }
+.record-row { display:grid; align-items:center; grid-template-columns:105px minmax(115px,1fr) minmax(0,3.1fr) 90px 90px; gap:14px; padding:14px 12px; }
+.record-row > div { min-width:0; }
+.record { cursor:pointer; border-bottom:1px solid var(--border-soft); }
+.record:hover,.record:focus-within { background:var(--surface-subtle); }
+.column-labels { background:var(--surface-2); border-radius:9px; color:#bdbdc6; font-size:13px; padding-block:10px; }
+.record strong,.record small { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+.record strong { font-weight:500; color:#fafaff; }
+.record small { margin-top:4px; font-size:12px; color:#c6c7d2; }
+.record .summary small { font-size:13px; }
+.time { font-variant-numeric:tabular-nums; }
+.kind span { font-size:12px; border-radius:6px; padding:4px 8px; color:#cdccd2; background:var(--surface-hover); }
+.kind .biz { color:#ffcf8e; background:#352c20; }
+.kind .technical { color:#d3b9ff; background:#30263f; }
+.record .failure { color:var(--danger); }
+.actions button { padding:5px 0; color:var(--text-secondary); background:none; border:none; cursor:pointer; font-size:13px; }
+.actions button:first-child { color:var(--monitor-green); }
+.actions button:hover { text-decoration:underline; }
+.monitor-panel :deep(.ant-pagination) { display:flex; justify-content:flex-end; margin:18px 0 0; flex-wrap:wrap; }
+.detail-actions { margin-top:12px; }
+.raw-log { margin-top:14px; }
+.raw-log summary { cursor:pointer; }
+.raw-log pre { margin-top:8px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:210px; overflow:auto; }
+@media(max-width:1170px){
+  .filter-row { grid-template-columns:repeat(3,minmax(0,1fr)); }
+  .filter-row .ant-picker { grid-column:span 2; }
 }
-
-.mode-row,
-.filter-row,
-.refresh-control {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  flex-wrap: wrap;
+@media(max-width:820px){
+  .monitor-panel { padding:16px; }
+  .column-labels { display:none; }
+  .record { grid-template-columns:1fr auto; padding:14px 0; gap:10px; }
+  .origin { grid-area:1 / 1; }
+  .time { grid-area:1 / 2; text-align:right; }
+  .summary { grid-column:1/-1; }
+  .actions { justify-content:flex-end; gap:16px; }
+  .kind { display:flex; align-items:center; gap:8px; }
+  .filter-row { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .filter-row .ant-picker { grid-row:3; }
+  .filter-row.secondary { grid-template-columns:1fr 1fr; }
+  .filter-buttons { justify-content:flex-end; }
+  .filter-buttons .ant-btn { padding-inline:3px; font-size:13px; }
 }
-
-.filter-row {
-  margin-top: 14px;
+@media(max-width:450px){
+  .filter-row { gap:8px; }
+  .filter-buttons { grid-column:1/-1; justify-content:flex-start; }
+  .filter-row > :nth-child(3):not(.ant-picker) { grid-column:1/-1; }
 }
-
-.mode-description,
-.paused-note {
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.paused-note {
-  margin: 12px 0 0;
-  color: var(--warning);
-}
-
-.source-filter {
-  width: 230px;
-}
-
-.class-filter {
-  width: 160px;
-}
-
-.refresh-control {
-  margin-left: auto;
-  color: var(--text-secondary);
-  font-size: 12px;
-}
-
-.update-time {
-  padding-left: 12px;
-  color: var(--text-muted);
-  border-left: 1px solid var(--border);
-}
-
-.list-alert {
-  margin-bottom: 16px;
-}
-
-.record-count {
-  color: var(--text-muted);
-  font-size: 12px;
-  font-weight: 400;
-}
-
-.mobile-records {
-  display: none;
-}
-
 .detail-summary {
   margin-bottom: 20px;
   padding: 18px;
@@ -561,6 +796,40 @@ function scrollToLlm() {
   overflow-wrap: anywhere;
 }
 
+.annotation-summary {
+  display: flex;
+  padding-top: 12px;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+  border-top: 1px solid var(--border-soft);
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.annotation-summary .ant-btn {
+  margin-left: auto;
+}
+
+.correct-answer {
+  margin: 12px 0 0 !important;
+  padding: 10px 12px;
+  background: var(--warning-soft);
+  border-radius: 8px;
+}
+
+.annot-alert {
+  margin-bottom: 16px;
+}
+
+.annot-help {
+  margin: 8px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+
+
 .snapshot-alert {
   margin-bottom: 16px;
 }
@@ -583,8 +852,8 @@ function scrollToLlm() {
 .llm-section {
   margin-top: 24px;
   padding: 20px;
-  background: #f7faff;
-  border: 1px solid #dce8f7;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-soft);
   border-radius: 12px;
   scroll-margin-top: 16px;
 }
@@ -620,7 +889,7 @@ function scrollToLlm() {
 
 .llm-result {
   padding: 16px;
-  background: #fff;
+  background: var(--surface);
   border: 1px solid var(--border-soft);
   border-radius: 10px;
 }
@@ -652,90 +921,7 @@ function scrollToLlm() {
   line-height: 1.6;
 }
 
-@media (max-width: 767px) {
-  .desktop-records {
-    display: none;
-  }
-
-  .mobile-records {
-    display: flex;
-    flex-direction: column;
-    gap: 12px;
-  }
-
-  .mobile-record-card {
-    overflow: hidden;
-    border: 1px solid var(--border-soft);
-    border-radius: 10px;
-  }
-
-  .mobile-record-main {
-    display: flex;
-    width: 100%;
-    padding: 15px;
-    flex-direction: column;
-    gap: 9px;
-    color: var(--text-primary);
-    text-align: left;
-    background: #fff;
-    border: 0;
-    cursor: pointer;
-  }
-
-  .mobile-record-main:hover {
-    background: #fafcff;
-  }
-
-  .mobile-record-top {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    justify-content: space-between;
-  }
-
-  .mobile-record-source,
-  .mobile-record-meta {
-    color: var(--text-muted);
-    font-size: 11px;
-  }
-
-  .mobile-record-description {
-    display: -webkit-box;
-    overflow: hidden;
-    color: var(--text-secondary);
-    font-size: 13px;
-    line-height: 1.65;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-  }
-
-  .mobile-record-action {
-    color: var(--brand-hover);
-    font-size: 12px;
-    font-weight: 500;
-  }
-
-  .mobile-records :deep(.ant-pagination) {
-    justify-content: center;
-    margin-top: 4px;
-  }
-
-  .refresh-control {
-    width: 100%;
-    margin-left: 0;
-  }
-
-  .update-time {
-    margin-left: auto;
-  }
-}
-
 @media (max-width: 640px) {
-  .source-filter,
-  .class-filter {
-    width: 100%;
-  }
-
   .detail-meta,
   .report-fallback {
     grid-template-columns: minmax(0, 1fr);

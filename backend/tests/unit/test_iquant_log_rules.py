@@ -136,6 +136,36 @@ def test_rdi_status_uses_worker_step_record(engine, step_record_id):
         assert "任务状态更新请求" not in rows
 
 
+def test_rdi_two_starts_finds_nearest_step_not_first(engine):
+    """B1.1 反例：同线程先后两次启动，应找最近一次启动后的步骤，不能遇启动行提前返回。"""
+    def info(time, thread, message):
+        return f"[2026-12-02 {time} +0800] [DEV] [bis] [100] [{thread}] [] [] [] [] [ INFO] {message}"
+
+    first_start = info("07:00:00.000", "Thread-1",
+                       "com.kingstar.ceres.bis.handler.RDIImportThread 80 :enter rdi import run ")
+    first_step = info("07:00:00.500", "Thread-1",
+                      "com.kingstar.ceres.bis.facade.impl.InitTaskFacedeImpl 158 :exit queryStepStatus "
+                      "entity=InitTaskEntity(id=100, opDate=20261202, categoryCode=11, taskId=20, stepId=1, "
+                      "resMsg=标准利率互换信息导入, errorMsg=未执行, taskStatus=null, stepStatus=0)")
+    second_start = info("08:00:00.000", "Thread-1",
+                        "com.kingstar.ceres.bis.handler.RDIImportThread 80 :enter rdi import run ")
+    second_step = info("08:00:00.836", "Thread-1",
+                       "com.kingstar.ceres.bis.facade.impl.InitTaskFacedeImpl 158 :exit queryStepStatus "
+                       "entity=InitTaskEntity(id=103, opDate=20261202, categoryCode=11, taskId=20, stepId=1, "
+                       "resMsg=标准利率互换信息导入, errorMsg=未执行, taskStatus=null, stepStatus=0)")
+    error = (
+        "[2026-12-02 08:00:00.840 +0800] [DEV] [bis] [100] [Thread-1] [] [] [] [] [ERROR] "
+        "RDIParseHandler 111 :\n"
+        "java.io.FileNotFoundException: /rdi/20261202/sample.zip (No such file or directory)\n"
+        "\tat com.kingstar.ceres.bis.handler.RDIParseHandler.parserHandler(RDIParseHandler.java:94)"
+    )
+    text = "\n".join([first_start, first_step, second_start, second_step, error])
+    result = engine.diagnose({"source": "iquant_log", "text": text})
+    rows = dict(result["evidence"][1]["r"]["rows"])
+    # 应取第二次启动后的步骤（id=103），不是第一次（id=100）
+    assert rows["步骤记录 ID"] == "103"
+
+
 @pytest.mark.parametrize(("message", "rule", "label", "value"), [
     ("ks.fintech.auth2.domain.model.access.DataPermissionAccessService 108 "
      ":cannot find role in cache role-42",
@@ -290,3 +320,66 @@ def test_rdi_snapshot_reports_current_task_and_step(monkeypatch):
     assert denied["r"]["status"] == "denied"
     assert "opaque permission error" not in denied["r"]["error"]
     assert "matched" not in denied["r"]
+
+
+def test_trader_query_uses_operator_precedence_not_and(monkeypatch):
+    """B1.2：operatorId 优先，不能用 AND 缩小集合。源码 operatorId 非空时仅按 operator_id。"""
+    monkeypatch.setattr(bis_evidence, "load_config", lambda _: {
+        "enabled": True, "environment": "DEV", "schema": "commons", "database": "postgres",
+    })
+    calls = []
+
+    def query(sql, params, cfg):
+        calls.append((sql, params))
+        return ["id", "operator_id"], [("31", "O1")]
+
+    monkeypatch.setattr(bis_evidence, "query_readonly_snapshot", query)
+    # 两个参数都有值时，应仅按 operator_id 查，不能用 AND
+    result, = bis_evidence.check(
+        "iquant_log_bis_trader_relation_multiple_rows",
+        [{"query_keys": {"operator": "O1", "trader": "T1"}}], environment="DEV")
+    sql, params = calls[0]
+    where = sql.split("WHERE")[-1] if "WHERE" in sql else ""
+    assert "operator_id = :value" in where
+    assert "AND" not in where
+    assert "cfets_trader" not in where
+    assert params == {"value": "O1"}
+
+
+def test_trader_query_falls_back_to_trader_when_operator_empty(monkeypatch):
+    """B1.2：operatorId 为空时才用 traderId（源码第 272-274 行）。"""
+    monkeypatch.setattr(bis_evidence, "load_config", lambda _: {
+        "enabled": True, "environment": "DEV", "schema": "commons", "database": "postgres",
+    })
+    calls = []
+
+    def query(sql, params, cfg):
+        calls.append((sql, params))
+        return ["id", "operator_id"], [("31", "")]
+
+    monkeypatch.setattr(bis_evidence, "query_readonly_snapshot", query)
+    result, = bis_evidence.check(
+        "iquant_log_bis_trader_relation_multiple_rows",
+        [{"query_keys": {"operator": "", "trader": "T1"}}], environment="DEV")
+    sql, params = calls[0]
+    assert "WHERE cfets_trader = :value" in sql
+    assert params == {"value": "T1"}
+
+
+def test_trader_query_rejects_full_table_when_both_empty(monkeypatch):
+    """B1.2：两者均空时不查，禁止全表复现。"""
+    monkeypatch.setattr(bis_evidence, "load_config", lambda _: {
+        "enabled": True, "environment": "DEV", "schema": "commons", "database": "postgres",
+    })
+    calls = []
+
+    def query(sql, params, cfg):
+        calls.append((sql, params))
+        return [], []
+
+    monkeypatch.setattr(bis_evidence, "query_readonly_snapshot", query)
+    result, = bis_evidence.check(
+        "iquant_log_bis_trader_relation_multiple_rows",
+        [{"query_keys": {"operator": "", "trader": ""}}], environment="DEV")
+    assert result["r"]["status"] == "not_run"
+    assert not calls

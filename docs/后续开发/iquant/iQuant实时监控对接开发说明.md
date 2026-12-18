@@ -8,9 +8,9 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| `src/ai_ops/iquant/client.py` | `IquantClient`：明文登录、token 缓存/刷新、分页查询，纯标准库 urllib |
-| `src/ai_ops/iquant/collector.py` | 端点注册表、字段映射、嵌套 JSON 解析、游标幂等、调度入口 `run_realtime_collection` |
-| `src/ai_ops/iquant/__init__.py` | 包导出 |
+| `backend/src/ai_ops/iquant/client.py` | `IquantClient`：明文登录、token 缓存/刷新、分页查询，纯标准库 urllib |
+| `backend/src/ai_ops/iquant/collector.py` | 端点注册表、字段映射、嵌套 JSON 解析、游标幂等、调度入口 `run_realtime_collection` |
+| `backend/src/ai_ops/iquant/__init__.py` | 包导出 |
 | `config/iquant.yaml.example` | 配置模板（真实 `iquant.yaml` 不入库） |
 | `tests/unit/test_iquant_client.py` | 客户端单测（8 项） |
 | `tests/unit/test_iquant_collector.py` | 采集器单测（11 项） |
@@ -19,8 +19,8 @@
 
 | 文件 | 职责 |
 | --- | --- |
-| `src/ai_ops/store/diag_repo.py` | 新增 `_realtime_cond()` 与 `list_logs(realtime_only=...)`，匹配 `dimple_` 或 `iquant_` 前缀；列表排序改为按业务日期倒序（最新在前） |
-| `src/ai_ops/api.py` | `/v1/diagnoses` 新增 `realtime_only` 查询参数并透传（保留 `dimple_only` 向后兼容） |
+| `backend/src/ai_ops/store/diag_repo.py` | 新增 `_realtime_cond()` 与 `list_logs(realtime_only=...)`，匹配 `dimple_` 或 `iquant_` 前缀；列表排序改为按业务日期倒序（最新在前） |
+| `backend/src/ai_ops/api.py` | `/v1/diagnoses` 新增 `realtime_only` 查询参数并透传（保留 `dimple_only` 向后兼容） |
 | `frontend/src/api/realtime.ts` | 实时请求由写死 `dimple_only` 改为 `realtime_only` |
 | `frontend/src/api/diagnoses.ts` | 参数类型新增 `realtime_only` |
 | `frontend/src/constants/sources.ts` | `REALTIME_SOURCE_LABELS` 增加 `iquant_day_abnormal_event` 标签 |

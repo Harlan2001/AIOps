@@ -96,7 +96,7 @@ onBeforeUnmount(() => { if (timer !== null) clearInterval(timer) })
 
 <template>
   <PageHeader
-    title="开盘前交易就绪检查"
+    title="开盘检查"
     description="交易日开盘前自动检查 bis 基础信息、盘前文件导入、核心服务与交易通道，判定能否交易。"
   >
     <template #extra>
@@ -215,18 +215,18 @@ onBeforeUnmount(() => { if (timer !== null) clearInterval(timer) })
 .gate-tag { margin: 0; font-size: 20px; padding: 8px 20px; }
 .gate-meta { display: flex; flex-wrap: wrap; gap: 18px; color: var(--text-muted); font-size: 13px; }
 .gate-blockers { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border-soft); }
-.gate-blockers p { margin: 4px 0; color: #cf1322; font-size: 13px; }
+.gate-blockers p { margin: 4px 0; color: var(--danger); font-size: 13px; }
 
 /* ---- 维度卡片 ---- */
 .dim-grid { row-gap: 16px; }
-.dim-card.dim-err { border-color: rgba(207,19,34,0.3); background: rgba(207,19,34,0.02); }
+.dim-card.dim-err { border-color: rgba(255, 143, 143, 0.3); background: rgba(255, 143, 143, 0.05); }
 .dim-head { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
-.dim-icon { font-size: 14px; }
+.dim-icon { font-size: 14px; color: var(--blue-text); }
 .dim-title { font-size: 14px; font-weight: 600; flex: 1; }
 .dim-ok-text { font-size: 12px; color: var(--text-muted); margin: 0; }
 .dim-note { margin: 8px 0 0; color: var(--text-muted); font-size: 12px; font-style: italic; }
 .dim-err { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border-soft); }
-.dim-err p { margin: 3px 0; color: #cf1322; font-size: 12px; }
+.dim-err p { margin: 3px 0; color: var(--danger); font-size: 12px; }
 
 /* ---- ① bis 任务 ---- */
 .task-list { display: flex; flex-direction: column; gap: 2px; }
@@ -236,8 +236,8 @@ onBeforeUnmount(() => { if (timer !== null) clearInterval(timer) })
 
 /* ---- ③ 通道 ---- */
 .ch-list { display: flex; flex-direction: column; gap: 6px; }
-.ch-row { padding: 8px; border-radius: 4px; background: rgba(0,0,0,0.02); border: 1px solid var(--border-soft); }
-.ch-bad { border-color: rgba(207,19,34,0.2); background: rgba(207,19,34,0.02); }
+.ch-row { padding: 8px; border-radius: 6px; background: var(--surface-subtle); border: 1px solid var(--border-soft); }
+.ch-bad { border-color: rgba(255, 143, 143, 0.25); background: rgba(255, 143, 143, 0.05); }
 .ch-line1 { display: flex; align-items: center; gap: 6px; }
 .ch-market { font-size: 11px; color: var(--text-muted); }
 .ch-line2 { margin-top: 4px; font-size: 11px; color: var(--text-muted); display: flex; gap: 4px; }
@@ -245,6 +245,6 @@ onBeforeUnmount(() => { if (timer !== null) clearInterval(timer) })
 .sess-row { display: flex; align-items: center; gap: 6px; }
 .sess-role { font-size: 12px; }
 .sess-addr { font-size: 11px; color: var(--text-muted); margin-left: auto; }
-.ch-reason { margin: 6px 0 0; font-size: 12px; color: #cf1322; }
-.ch-reason-warn { color: #d48806; }
+.ch-reason { margin: 6px 0 0; font-size: 12px; color: var(--danger); }
+.ch-reason-warn { color: var(--warning); }
 </style>

@@ -111,18 +111,18 @@ def test_second_run_skips_when_caught_up(monkeypatch, tmp_path):
     assert s2["skipped_seen"] == 0
 
 
-def test_increment_skips_seen_fingerprint(monkeypatch, tmp_path):
+def test_increment_keeps_new_event_with_same_template(monkeypatch, tmp_path):
     monkeypatch.setattr(LC, "load_log_config", lambda: _enabled_cfg())
     path = tmp_path / "c.json"
     LC.run_log_collection(
         svc=FakeSvc(), client=FakeSsh({"/x/runtime.log": NPE_BYTES}),
         cursor=LC.LogCursorStore(path=path))
-    # 文件追加一个同指纹事件（时间戳不同、消息骨架相同），增量读取后靠指纹跳过
+    # 文件追加一个同指纹事件（时间戳不同、消息骨架相同），必须保留新事件
     s2 = LC.run_log_collection(
         svc=FakeSvc(), client=FakeSsh({"/x/runtime.log": NPE_BYTES + NPE_BYTES2}),
         cursor=LC.LogCursorStore(path=path))
-    assert s2["diagnosed"] == 0
-    assert s2["skipped_seen"] == 1
+    assert s2["diagnosed"] == 1
+    assert s2["skipped_seen"] == 0
     assert s2["bytes_read"] == len(NPE_BYTES2)
 
 
