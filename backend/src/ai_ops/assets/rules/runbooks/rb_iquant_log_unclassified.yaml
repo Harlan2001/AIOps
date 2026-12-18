@@ -6,23 +6,32 @@ title: 未识别 iQuant 技术异常
 steps: []
 finding:
   source_refs:
-    - "兜底规则：未命中其他精确诊断规则时的通用处置"
+    - "兜底规则：未命中其他 44 类精确诊断规则时的通用处置"
+    - "Spring · GlobalExceptionHandler / @ControllerAdvice：捕获异常后包装为统一响应体，最内层根因在 Caused by 链中"
+    - "日志解析层 · formats/common.py classify() 按异常类名和消息关键词匹配 CLASSIFY_RULES，未命中即归入 unclassified"
+    - "业务代码常见情况：① 日志被截断导致异常链不完整；② 新异常类型规则未覆盖；③ 异常被多层包装最内层未暴露"
   impact: "当前请求/任务异常，具体影响需结合异常类型和业务场景判断。"
   cause_branches:
     - id: A
       name: 属于已有规则但未命中（日志不完整或格式偏差）
       condition: "异常实际属于某类已有规则，但日志格式不符或被截断"
-      source_logic: "已有 45 类精确规则，但本次日志的异常文本/堆栈格式与规则 regex 不匹配"
+      source_logic: |
+        已有 44 类精确规则，但本次日志的异常文本/堆栈格式与规则 regex 不匹配。
+        常见原因：日志被截断（只保留首行）、异常类名被缩写、或消息关键词不在匹配列表。
       entry_evidence: "异常类型或堆栈与某已有规则接近但不完全匹配"
     - id: B
       name: 新的异常类型（规则未覆盖）
       condition: "异常不属于任何已有规则"
-      source_logic: "出现了新的异常类型或新的报错场景，规则库未覆盖"
+      source_logic: |
+        出现了新的异常类型或新的报错场景，CLASSIFY_RULES 和 runbook 未覆盖。
+        需记录异常全限定名和堆栈，补充对应 runbook 和 errors.yaml 注册。
       entry_evidence: "异常类型/堆栈与所有已有规则不相关"
     - id: C
       name: 异常被多层包装，最内层未暴露
       condition: "外层是通用异常，Caused by 链未完整记录"
-      source_logic: "异常被 GlobalExceptionHandler 等包装，最内层根因在 Caused by 链中但被截断"
+      source_logic: |
+        异常被 GlobalExceptionHandler / @ControllerAdvice 包装为统一响应体，
+        最内层根因在 Caused by 链中但被截断或未打印完整堆栈。
       entry_evidence: "外层异常通用，无 Caused by 或 Caused by 不完整"
   pending:
     - "第一步：按服务、时间、线程或 traceId 保存同一事件的完整日志和异常链"

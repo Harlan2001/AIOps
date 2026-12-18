@@ -10,7 +10,7 @@ finding:
   source_refs:
     - "fiims_clear @ 62702f903470 · BondPositionMonitorTodayServiceImpl.java:116-130（处理到期券，调 queryBondDetail）"
     - "下游：rdiInfoInitFeign.queryBondDetail（rdi-info-init 服务，返回 retCode）"
-  impact: "到期券持仓处理跳过该债券（第 127 行 continue），不中断整批清算。但被跳过的持仓未做提前还本/到期处理，日终持仓统计可能不准。需事后补处理。"
+  impact: "到期券持仓处理跳过该债券（第 127 行 continue），不中断整批清算。但被跳过的持仓未做提前还本/到期处理。当前同券持仓总数不能代表当时跳过数，需对照实际处理集合、持仓主键及随后成功记录才能给出漏处理数。需事后补处理。"
   cause_branches:
     - id: A
       name: 债券基础资料不存在
@@ -46,8 +46,8 @@ finding:
       params_hint:
         bondCode: "从同链路日志 '获取债券：...相关信息失败' 提取债券代码"
       interpretation:
-        returned_0: "债券资料不存在 → 原因 A，需补录债券基础资料"
-        returned_1: "资料存在 → 原因 B，查 rdi-info-init 服务日志确认为何返回错误码"
+        returned_0: "债券资料不存在 → 可能原因 A。单条基础资料只说明当前不存在，需核对调用时点、审批状态和 Feign 原始回包，零行不能直接要求补录"
+        returned_1: "当前资料存在，仍需区分历史资料与调用异常，查 rdi-info-init 服务日志确认为何返回错误码。核对调用时点和审批状态"
     - id: 2
       title: 确认持仓表中该债券的到期记录
       purpose: 查清算持仓表，确认被跳过的到期券持仓范围
@@ -61,15 +61,15 @@ finding:
       params_hint:
         bondCode: "同 SQL ①"
       interpretation:
-        returned_rows: "该债券有 N 条持仓被跳过，补处理时需覆盖这些记录"
+        returned_rows: "同券持仓数是候选范围。需对照实际处理集合、持仓主键及随后成功记录才能给出漏处理数，不能直接用持仓数当跳过数"
   pending:
     - "第一步：在同链路日志搜 '获取债券：...相关信息失败'，提取 bondCode"
     - "第二步：跑 SQL ① 确认债券资料是否存在；存在则查 rdi-info-init 服务日志（原因 B）"
   recovery:
-    - "原因 A（资料缺失）：补录债券基础资料到 BOND_BASIS_INFO，确认 APPROVAL_STATUS 和 MATURITY_DATE 正确"
-    - "原因 B（服务异常）：查 rdi-info-init 服务日志定位具体错误，修复后对跳过的持仓补跑到期处理"
+    - "原因 A（资料缺失）：补录债券基础资料到 BOND_BASIS_INFO，确认 APPROVAL_STATUS 和 MATURITY_DATE 正确。核对调用时点和审批状态"
+    - "原因 B（服务异常）：查 rdi-info-init 服务日志定位具体错误，修复后对跳过的持仓补跑到期处理。防止重复入账"
     - "原因 C（bondCode 空）：核对持仓表 BOND_CODE 字段来源，修正数据"
-    - "验证：补跑后确认该债券的 queryBondDetail 返回 100001，持仓完成到期/还本处理"
+    - "验证：补跑后确认该债券的 queryBondDetail 返回 100001，持仓完成到期/还本处理。复核到期和还本处理结果，防止重复入账"
 default:
   root: "到期券持仓处理调用 rdiInfoInitFeign.queryBondDetail 后，收到的响应码不是 100001。当前循环跳过该持仓（continue），继续处理后续记录。直接原因有三种：① 债券基础资料不存在；② rdi-info-init 服务异常或返回错误码；③ bondCode 为空或格式错误。"
   action:

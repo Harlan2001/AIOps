@@ -44,3 +44,42 @@ default:
     - "【原因 B】排查网络链路（ping/traceroute）；检查防火墙空闲超时设置。"
     - "【原因 C】调小心跳间隔（小于对端空闲超时的 1/2）。"
     - "【验证】重连后观察后续心跳持续成功（≥3 个周期）；确认消息收发恢复、无积压。"
+
+# A 类技术取证分支，历史样本统计不参与单次诊断。
+technical_cases:
+- id: A08
+  service: front
+  contains: session not Alive
+  summary: 心跳发现会话已失效，尚不能定位最早断开原因。
+  check: 限定同进程、线程和客户端，向前找最后一次成功心跳及关闭原因。
+  decision: 向后只看下一轮心跳前的初始化与连接结果。若先有远端断开，查对端发布记录，否则对照空闲超时与网络中断。
+  verify: 同一连接恢复心跳并出现有效接收记录，记录空窗时长。
+  source: fiims_front 46dfe7f525ba · CmdsTcpClientInit.java:32–34 使用客户端配置。KsSocketClient:88，SDK 栈位置
+  db: 无业务行查询。用连接日志和端口监听证据。
+- id: A09
+  service: front_cmdm
+  contains: session not Alive
+  summary: 心跳发现会话已失效，尚不能定位最早断开原因。
+  check: 限定同进程、线程和客户端，向前找最后一次成功心跳及关闭原因。
+  decision: 向后只看下一轮心跳前的初始化与连接结果。若先有远端断开，查对端发布记录，否则对照空闲超时与网络中断。
+  verify: 同一连接恢复心跳并出现有效接收记录，记录空窗时长。
+  source: cmdm d8a030f31efa · KsSocketPushService.java:93 使用本实例 host、port。KsSocketClient:88，SDK 栈位置
+  db: 无业务行查询。用连接日志和端口监听证据。
+- id: A10
+  service: front
+  contains: 发送心跳失败准备重连
+  summary: 进入重连准备阶段，尚无连接成功证据。
+  check: 按同一实例和线程匹配会话失效、客户端初始化与结果。
+  decision: 只有准备日志时核查重连线程是否退出。若出现拒绝，沿本轮目标查监听。若目标变化，先核对配置版本。
+  verify: 核对新连接建立、首个有效响应与后续心跳，防止只有初始化成功。
+  source: fiims_front 46dfe7f525ba · CmdsTcpClientInit.java:32–34 使用客户端配置。KsSocketClient:92，SDK 栈位置
+  db: 无业务行查询。按尝试关联，避免重复计数。
+- id: A11
+  service: front_cmdm
+  contains: 发送心跳失败准备重连
+  summary: 进入重连准备阶段，尚无连接成功证据。
+  check: 按同一实例和线程匹配会话失效、客户端初始化与结果。
+  decision: 只有准备日志时核查重连线程是否退出。若出现拒绝，沿本轮目标查监听。若目标变化，先核对配置版本。
+  verify: 核对新连接建立、首个有效响应与后续心跳，防止只有初始化成功。
+  source: cmdm d8a030f31efa · KsSocketPushService.java:93 使用本实例 host、port。KsSocketClient:92，SDK 栈位置
+  db: 无业务行查询。按尝试关联，避免重复计数。

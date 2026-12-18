@@ -4,23 +4,36 @@ title: 应用内存溢出
 steps: []
 finding:
   source_refs:
-    - "通用 JVM 异常：java.lang.OutOfMemoryError（堆/元空间/GC overhead）"
+    - "JVM · java.lang.OutOfMemoryError: Java heap space：堆内存分配失败（new / arrayalloc 在 Eden+Survivor+Old 无空间时抛出）"
+    - "JVM · java.lang.OutOfMemoryError: Metaspace：元空间不足（加载类过多，-XX:MaxMetaspaceSize 配置过小）"
+    - "JVM · java.lang.OutOfMemoryError: GC overhead limit exceeded：GC 花费 >98% 时间回收 <2% 堆，连续 5 次后抛出"
+    - "JVM · -XX:+HeapDumpOnOutOfMemoryError：OOM 时自动生成堆转储（hprof），用于分析大对象类型和引用链"
+    - "业务代码常见触发点：list() 全表查询不分页、Excel 导出全量、无界缓存（如 static Map 只 put 不 remove）、批处理未分页、ThreadLocal 未移除"
   impact: "严重：服务进程可能被 JVM 终止或进入不健康状态，影响该实例所有请求。需尽快处理，其他实例需确认是否同样风险。"
   cause_branches:
     - id: A
       name: 大批量数据一次性加载
       condition: "堆栈或日志指向大批量查询/导出/计算"
-      source_logic: "业务代码一次性查全表或大批量数据加载到内存（如 list() 不分页、Excel 导出全量），堆内存耗尽"
+      source_logic: |
+        业务代码一次性查全表或大批量数据加载到内存（如 MyBatis list() 不分页、Excel 导出全量），
+        堆内存耗尽。堆栈通常指向 ResultSet 处理或集合 add。
+        与原因 B 区别：首次或低频触发，非长期运行后才出现。
       entry_evidence: "报错前日志有大批量查询或导出操作；堆栈指向 ResultSet 处理或集合 add"
     - id: B
       name: 内存泄漏
       condition: "服务长时间运行后 OOM，重启后恢复"
-      source_logic: "静态集合/缓存未清理、ThreadLocal 未移除、连接未关闭，对象长期持有无法 GC"
+      source_logic: |
+        静态集合/缓存未清理（static Map 只 put 不 remove）、ThreadLocal 未 remove、
+        连接未 close（ResultSet/Statement/Connection 泄漏），对象长期持有无法 GC。
+        特征：服务运行多天后才 OOM，重启后正常，堆转储显示某类对象异常多。
       entry_evidence: "服务运行多天后才 OOM，重启后正常；堆转储显示某类对象异常多"
     - id: C
       name: 堆/元空间配置不足
       condition: "正常业务量下也 OOM，或元空间溢出"
-      source_logic: "JVM -Xmx/-XX:MaxMetaspaceSize 配置过小，无法支撑正常业务负载"
+      source_logic: |
+        JVM -Xmx/-XX:MaxMetaspaceSize 配置过小，无法支撑正常业务负载。
+        Metaspace 溢出通常因动态生成类过多（CGLIB 代理、反射）。
+        与原因 A 区别：业务量正常但配置不匹配。
       entry_evidence: "业务量不大也 OOM；异常消息含 'Metaspace' 或 'GC overhead limit exceeded'"
   pending:
     - "第一步：确认 OOM 类型——堆溢出（Java heap space）/元空间（Metaspace）/GC overhead"

@@ -4,23 +4,33 @@ title: 非法参数异常
 steps: []
 finding:
   source_refs:
-    - "通用 Java 异常：java.lang.IllegalArgumentException"
+    - "JDK · java.lang.IllegalArgumentException：业务代码主动抛出（new IllegalArgumentException(msg)），消息通常含具体参数名和约束"
+    - "Guava · com.google.common.base.Preconditions.checkArgument / checkNotNull：校验失败时抛出，消息含校验表达式"
+    - "Spring · org.springframework.util.Assert.notNull / hasText：校验失败时抛出"
+    - "JDK · Enum.valueOf：传入值不在枚举范围时抛 IllegalArgumentException: No enum constant xxx"
+    - "业务代码常见触发点：入口参数校验、枚举解析、反射方法调用参数不匹配"
   impact: "当前请求/任务中断，调用方收到错误响应。通常是防御性校验拦截，不损坏数据。"
   cause_branches:
     - id: A
       name: 调用方传值不满足约束
       condition: "异常消息指明具体参数和约束"
-      source_logic: "业务代码用 Preconditions.checkNotNull/Assert 或手动校验，参数为空、越界或格式错误时抛出"
+      source_logic: |
+        业务代码用 Preconditions.checkArgument / Assert.notNull / 手动 if 判断，
+        参数为空、越界或格式错误时抛出。消息通常含参数名和约束说明。
       entry_evidence: "异常消息含参数名和约束说明"
     - id: B
       name: 枚举/常量值未识别
       condition: "异常消息指向枚举或常量解析"
-      source_logic: "传入的值不在枚举范围内或未注册，Enum.valueOf/Map.get 后未判空直接使用"
+      source_logic: |
+        传入的值不在枚举范围内，Enum.valueOf 抛 'No enum constant xxx'。
+        或 Map.get 后未判空直接使用，后续校验抛 IllegalArgumentException。
       entry_evidence: "异常消息含 'No enum constant' 或类似"
     - id: C
       name: 注解/反射参数错配
       condition: "堆栈指向反射/注解处理"
-      source_logic: "Spring/MyBatis 反射调用时参数类型或数量不匹配"
+      source_logic: |
+        Spring/MyBatis 反射调用时参数类型或数量不匹配，
+        Method.invoke 前的参数检查抛出。堆栈指向 Method.invoke / 反射相关。
       entry_evidence: "堆栈指向 Method.invoke/反射相关"
   pending:
     - "第一步：从异常消息提取具体参数名和约束（IllegalArgumentException 消息通常很明确）"

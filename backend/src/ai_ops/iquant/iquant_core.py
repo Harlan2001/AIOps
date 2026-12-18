@@ -51,7 +51,7 @@ _MARKET_TOPIC = re.compile(r"\b(MDS_INDICATOR|BOND_EXECUTION_COMMAND)\b")
 _KEEP_FIELDS = {"失败债券", "债券代码", "文件路径", "目标表", "实际行数", "返回行数", "日志位置",
                 "应用栈位置", "异常类型", "最内层异常", "缺失参数", "空引用表达式", "非空约束列",
                 "数据库目标", "表名", "实际返回行数", "失败位置", "非空字段", "JVM 指出的空引用表达式",
-                "客户端与数据库连接地址"}
+                "客户端与数据库连接地址", "技术排查手册", "消费入口", "FTP 同线程前序响应码"}
 
 
 def supports(rule_id, header):
@@ -89,7 +89,7 @@ class Investigation:
         self.points = []
         finding = diagnostic.get("finding", {})
         self.recovery = finding.get("recovery", [])
-        self.pending = finding.get("pending", [])
+        self.pending = list(finding.get("pending", []))
         self.action = next(iter(diagnostic.get("action", [])), "按原请求或任务标识核对同次业务处理结果。")
         self.snapshot = None
         self.scope = None
@@ -253,6 +253,11 @@ def _mq(report, anchor, rule):
             report.snapshot = iquant_core_db.snapshot(anchor, bond, day, query_database=report.query_database)
         else:
             report.snapshot = iquant_core_db.snapshot(anchor, None, None, query_database=report.query_database)
+    elif "CannotCreateTransactionException" in anchor.body and "EntityManagerFactory is closed" in anchor.body:
+        report.status = "observed"
+        report.detail = "JPA 创建事务时 EntityManagerFactory 已关闭。"
+        report.action = "按实例对齐消费者停止、在途消息处理与 JPA 工厂关闭时间。"
+        report.fact("事务创建失败", "EntityManagerFactory is closed")
     elif rule == "mq_producer_fail":
         report.detail = "指标消息记录最终发送失败，送达和下游消费待查。"
         report.action = "按消息标识核对发送、ACK 与下游消费证据，再决定是否按幂等流程补做。"
@@ -399,6 +404,41 @@ def _rdi(report, config, window, rule, *, file_entry=None):
     report.recovery.append("核对目标表的数据日期和应到记录，再从下游使用方验证读取结果。任务成功不能单独证明恢复。")
 
 
+def _bond_caller(report, config):
+    """只关联唯一一对包围当前 BIS 报错的 SDK 日志，不跨线程拼接重试。"""
+    anchor = report.anchor
+    trace = anchor["trace"]
+    if not trace or not re.fullmatch(r"[\w-]{1,96}", trace, re.ASCII):
+        return
+    starts, ends = [], []
+    for file in archived_files(config, "bond", trace):
+        for row in file.entries("bond"):
+            if (row["env"] != anchor["env"] or row["trace"] != trace
+                    or row["path"] != "/v1/bond/report/order"
+                    or abs((row.time - anchor.time).total_seconds()) > 5):
+                continue
+            if "BondSDKUtil " not in row["message"]:
+                continue
+            if "操作员ID(工号)" in row["message"]:
+                starts.append(row)
+            elif "查询到的交易员信息" in row["message"]:
+                ends.append(row)
+    if len(starts) != 1 or len(ends) != 1:
+        return
+    start, end = starts[0], ends[0]
+    if (start.file is not end.file or start.header.start() >= end.header.start()
+            or not start.time <= anchor.time <= end.time
+            or any(start[k] != end[k] for k in ("pid", "thread"))):
+        return
+    if not re.search(r"操作员ID\(工号\)：null,\s*交易员ID：\s*$", start["message"]):
+        return
+    report.point("Bond 调用前", start, "operatorId 日志为 null，traderId 为空")
+    report.fact("Bond 入参线索", "调用 BIS 前已记录 null 与空值；需核对参数的赋值来源。")
+    if re.search(r"retCode=521900,.*data=null\)", end["message"]):
+        report.point("Bond 同次返回", end, "521900，data=null")
+        report.fact("Bond 返回", "521900，未获得交易员信息；外层请求结果未知。")
+
+
 def _bis(report, config, rule, rule_id):
     anchor = report.anchor
     file_entry = None
@@ -433,18 +473,20 @@ def _bis(report, config, rule, rule_id):
                                           "time": "", "detail": ""})
             else:
                 report.fact(label, value)
-    if rule == "bis_trader_relation_multiple_rows" or lookup_rule == _BIS_FILE_RULE:
+    keys = related[0].get("query_keys") if related else None
+    double_empty = keys and keys.get("operator") == keys.get("trader") == ""
+    if (rule == "bis_trader_relation_multiple_rows" and not double_empty) or lookup_rule == _BIS_FILE_RULE:
         snapshot = bis_evidence.check(
             lookup_rule, related if origin.file.name != "提交文本" else [],
             environment=origin["env"], query_database=report.query_database,
         )
         report.snapshot = snapshot[0]["r"] if snapshot else None
     if rule == "bis_trader_relation_multiple_rows":
-        params = related[0].get("query_keys") if related else None
-        if params and not (params["operator"] or params["trader"]):
+        if double_empty:
             report.status = "observed"
             report.detail = "同次 operatorId 与 traderId 均为空，源码中的两个筛选分支均不生效。"
-            report.action = "用同次 bond 请求核对两个调用字段；按原业务键复查唯一的交易员映射。"
+            report.action = "按同次调用回查上游字段来源和入口校验，不复现无条件查询。"
+            _bond_caller(report, config)
         else:
             report.action = "取得同次 operatorId、traderId 和实际 SQL，再按生效的查询键复核返回的记录。"
     else:
@@ -521,6 +563,11 @@ def run(text, diagnostic, *, query_database=True):
         _pool(report, list(local_window(anchor, 60, same_thread=False)))
     elif rule == "outbound_user_context_missing":
         _context(report, list(local_window(anchor, 120)))
+    elif rule == "ftp_login_failure":
+        for item in iquant_log.related_evidence(rule_id, anchor.header, anchor.file.headers):
+            for label, value in item["r"]["rows"]:
+                report.fact(label, value)
+                report.detail = "登录失败前同线程出现 FTP 530，核对服务端认证审计。"
     elif rule in _CHAIN:
         report.detail = "已提取本次异常的字段或失败位置，原始业务记录仍需按同次请求核对。"
     for row, path, status in linked_requests(config, anchor):

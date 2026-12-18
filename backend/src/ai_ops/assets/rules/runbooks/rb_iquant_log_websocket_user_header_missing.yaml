@@ -39,3 +39,15 @@ default:
     - "【原因 B】配置网关 Header 透传。"
     - "【原因 C】统一 Header 编码和格式。"
     - "【验证】原客户端重连，验证握手和消息接收。"
+
+# A 类技术取证分支，历史样本统计不参与单次诊断。
+technical_cases:
+- id: A02
+  service: ficc-websocket
+  contains: 未从header中解析到用户信息
+  summary: WebSocket 拦截器没有解析出用户信息，无法仅凭本行判定客户端漏传。
+  check: 逐跳核对握手和消息阶段、会话 ID、必要头名称与存在性，隐藏值。
+  decision: 入口即缺失时查客户端握手；转发后缺失时查网关映射；头存在时查解析协议和身份有效期。
+  verify: 授权客户端握手及后续消息成功，缺失身份仍按契约拒绝。
+  source: ClientChannelInterceptor:29，缺少对应实现
+  db: 无需业务表。用户记录存在不能证明 Header 已送达。

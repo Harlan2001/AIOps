@@ -52,6 +52,11 @@ def match_event(text, collected_event, errcode, log_types, match_type, *, recove
                     "r": {"status": "ok", "cols": ["查证来源"], "rows": [[origin]]},
                 }
             )
+    # 专用规则优先，未命中时统一识别原始异常类型。
+    if not tcfg and event_text:
+        generic = iquant_log.generic_type(event_text)
+        if generic:
+            tcfg = next((t for t in candidates if t["id"] == generic), None)
     if not tcfg and collected_event:
         # 采集端仍提供通用异常分类，专用规则无匹配时使用原有类型。
         tcfg, _ = match_type(text, str(errcode), types=candidates)

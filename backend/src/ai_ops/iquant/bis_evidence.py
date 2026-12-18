@@ -104,14 +104,28 @@ def check(rule_id, related, *, environment=None, query_database=True):
 
 
 def _trader_query(table, binds):
+    """还原源码 operatorId 优先条件（CfetsTraderRelationFacadeImpl 266-277）。
+
+    operatorId 非空时仅按 operator_id 查询（源码第 268-271 行）；
+    operatorId 为空且 traderId 非空时才按 cfets_trader 查询（源码第 272-274 行）；
+    两者均空时不查（禁止全表复现）。
+    不能用 AND 或 OR 扩大/缩小集合——必须按实际生效键复现原查询。
+    """
     sql = _TRADER_SQL.format(table=table)
-    if binds.get("operator") and binds.get("trader"):
-        return (sql + "WHERE operator_id = :operator AND cfets_trader = :trader ORDER BY id LIMIT 21",
-                {"operator": binds["operator"], "trader": binds["trader"]})
-    if operator := binds.get("operator"):
+    operator = binds.get("operator")
+    trader = binds.get("trader")
+    # 未采集到 operatorId 时，不能推断原查询使用了 traderId。
+    if operator is None or str(operator).lower() == "null":
+        return "", {}
+    if str(trader).lower() == "null":
+        trader = None
+    # operatorId 优先：非空时仅按 operator_id
+    if operator:
         return sql + "WHERE operator_id = :value ORDER BY id LIMIT 21", {"value": operator}
-    if trader := binds.get("trader"):
+    # operatorId 为空且 traderId 非空时才按 cfets_trader
+    if trader:
         return sql + "WHERE cfets_trader = :value ORDER BY id LIMIT 21", {"value": trader}
+    # 两者均空：不查，禁止全表复现
     return "", {}
 
 

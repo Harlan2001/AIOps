@@ -4,23 +4,32 @@ title: 查询未返回预期记录
 steps: []
 finding:
   source_refs:
-    - "通用业务异常：查询返回 0 条，调用方预期至少 1 条"
+    - "Spring · org.springframework.dao.EmptyResultDataAccessException：queryForObject 预期 1 条但返回 0 条时抛出，消息含 'expected 1, actual 0'"
+    - "MyBatis · selectOne 返回 null（查询 0 条时不抛异常，由调用方判空；返回多条抛 TooManyResultsException）"
+    - "MyBatis-Plus · BaseMapper.selectOne / selectById：返回 null 表示无记录"
+    - "业务代码常见触发点：① 业务键不存在（上游未生成/已归档）；② 查询条件过严（日期格式/状态值不匹配）；③ 数据权限/租户隔离过滤"
   impact: "调用方拿不到预期记录，可能导致后续业务逻辑空指针或跳过处理。不损坏数据，但受影响业务未完成。"
   cause_branches:
     - id: A
       name: 业务键不存在（数据未生成或已删除）
       condition: "查询条件正确，但表中确实无对应记录"
-      source_logic: "上游未生成该记录、或记录被清理/归档，查询返回空"
+      source_logic: |
+        上游未生成该记录、或记录被清理/归档，查询返回空。
+        selectOne 返回 null，调用方未判空即抛 EmptyResultDataAccessException（Spring）或后续 NPE。
       entry_evidence: "用相同条件查表返回 0 行"
     - id: B
       name: 查询条件过严或字段不匹配
       condition: "记录存在但查询条件未命中"
-      source_logic: "日期格式不一致、状态值不匹配、或条件拼接错误（如 AND 写成 OR），记录存在但未命中"
+      source_logic: |
+        日期格式不一致（yyyy-MM-dd vs yyyyMMdd）、状态值不匹配（枚举序号 vs 字符串）、
+        或条件拼接错误（如 AND 写成 OR），记录存在但未命中。
       entry_evidence: "放宽条件能查到记录，但原条件查不到"
     - id: C
       name: 数据权限/租户隔离过滤
       condition: "记录存在但被权限或租户条件过滤"
-      source_logic: "MyBatis 拦截器或 SQL 附加了权限/租户条件，导致跨租户数据不可见"
+      source_logic: |
+        MyBatis 拦截器或 SQL 附加了权限/租户条件（如 WHERE tenant_id = ?），
+        导致跨租户数据不可见。直连库能查到，应用内查不到。
       entry_evidence: "直连库能查到，应用内查不到"
   pending:
     - "第一步：从堆栈定位查询入口（Mapper 方法）和业务键"

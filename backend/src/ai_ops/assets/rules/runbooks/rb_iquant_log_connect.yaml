@@ -1,27 +1,43 @@
 # iQuant 技术报错 runbook：网络连接失败
+# A2 #20：常见英文连接异常（ConnectException/UnknownHostException）在手工入口可能落入兜底，
+# 需先识别具体异常和实际目标，再核对连接时段与服务可用性。
+# 拒绝、解析失败、超时各自需要不同证据，不能混为一谈。
 id: rb_iquant_log_connect
 title: 网络连接失败
 steps: []
 finding:
   source_refs:
-    - "通用网络异常：ConnectException / UnknownHostException / SocketException"
+    - "JDK · java.net.ConnectException: Connection refused：目标主机存活但端口无进程监听，操作系统 TCP 栈对 SYN 回复 RST"
+    - "JDK · java.net.UnknownHostException：DNS 解析失败，主机名无法解析为 IP（域名配置错或 DNS 服务不可用）"
+    - "JDK · java.net.NoRouteToHostException：路由不可达，目标主机宕机或网络断开"
+    - "JDK · java.net.SocketException: Connection reset：连接建立后被对端 RST 重置（服务端崩溃或主动关闭）"
+    - "业务代码常见触发点：Feign 调用下游、KsSocketClient 连 CFETS/SGE/SHFE 通道、Redis/DB 连接初始化、XXL-JOB 执行器注册"
   impact: "当前请求/任务因无法建立连接而失败。持续连接失败会影响依赖该目标的业务。"
   cause_branches:
     - id: A
       name: 对端服务未启动或端口未监听
       condition: "异常为 ConnectException: Connection refused"
-      source_logic: "目标主机存活但目标端口无服务监听（服务未启动、已崩溃、或端口配置错）"
-      entry_evidence: "异常消息含 'Connection refused'"
+      source_logic: |
+        目标主机存活但目标端口无服务监听。操作系统 TCP 栈收到 SYN 后因无监听 socket 回复 RST，
+        客户端 Socket 抛 ConnectException。根因是对端服务未启动、已崩溃、或正在重启。
+        需在目标主机用 netstat/ss 确认端口监听状态。
+      entry_evidence: "异常消息含 'Connection refused'，目标服务进程不存在或未监听该端口"
     - id: B
       name: 目标主机不可达或 DNS 解析失败
       condition: "异常为 UnknownHostException 或 No route to host"
-      source_logic: "主机名无法解析、或网络路由不可达（主机宕机、网络断开）"
+      source_logic: |
+        主机名无法解析（DNS 服务不可用、域名配置错）或网络路由不可达（主机宕机、网络断开）。
+        UnknownHostException 在 InetAddress.getAllByName 解析失败时抛出。
+        需在报错环境用 nslookup/ping 确认主机名解析和可达性。
       entry_evidence: "异常消息含 'Unknown host' / 'No route to host'"
     - id: C
       name: 防火墙/安全组拦截
-      condition: "异常为 SocketTimeoutException (connect) 或连接被重置"
-      source_logic: "防火墙、安全组、或网络策略拦截了连接，SYN 无响应或被 RST"
-      entry_evidence: "telnet 目标端口不通，但主机可 ping"
+      condition: "异常为 SocketTimeoutException (connect) 或连接被重置，但主机可 ping"
+      source_logic: |
+        防火墙、安全组、或网络策略拦截了连接。SYN 包被丢弃（表现为 connect timed out）
+        或被 RST（表现为 Connection reset）。与原因 A 区别：目标服务确实在监听，问题在网络策略层。
+        需在报错环境 telnet 目标端口确认。
+      entry_evidence: "telnet 目标端口不通，但主机可 ping；目标服务确实在监听"
   pending:
     - "第一步：从异常消息提取目标主机和端口"
     - "第二步：在报错服务所在环境做连通性探测（telnet/ping/nc）"

@@ -53,14 +53,14 @@ finding:
   recovery:
     - "原因 A（计算依赖缺失）：按 clear_curve_missing 排查——补建曲线、补配利率基准，对该券跑单券计算"
     - "原因 B（业务校验）：按消息中的业务对象核对——外部成交编号查互换交易表、日期参数核对调用方传值"
-    - "原因 C（写入失败）：查 BOND_DAILY_INDICATOR 表结构和当日是否有部分写入，清理残留后补跑"
+    - "原因 C（写入失败）：查 BOND_DAILY_INDICATOR 表结构和当日是否有部分写入。是否清理残留须由责任人按业务入口和幂等条件确认，不能跨模块清表"
     - "验证：修复后对受影响业务对象（债券/成交编号）按原业务入口重放，确认不再抛 AppException"
 default:
-  root: "AppException 是 fiims_clear/fiims_risk 的业务与计算异常封装。errorCode 与 errorMsg 是不同字段（getMessage 返回 errorMsg）。根因按抛出场景分三种：① 计算依赖缺失（kslib）；② 业务校验未通过（数据不存在）；③ 写入失败（数据库异常被包装）。"
+  root: "AppException 是 fiims_clear/fiims_risk 的业务与计算异常封装。errorCode 与 errorMsg 是不同字段（getMessage 返回 errorMsg）。根因按抛出场景分三种：① 计算依赖缺失（kslib）；② 业务校验未通过（数据不存在）；③ 写入失败（数据库异常被包装）。不能按异常类跨模块清表，需定位具体业务入口。"
   action:
     - "【第一步·提取消息】从 ERROR 日志提取 AppException 的 errorMsg（注意 getMessage 返回 errorMsg，super 的 message 是 errorCode）。"
     - "【第二步·判因】errorMsg 含'曲线/kslib/计算'→原因 A；含'未找到/不能为空'→原因 B；Caused by 含 SQLException→原因 C。"
     - "【原因 A·计算依赖】按 clear_curve_missing runbook 排查曲线加载状态，补建曲线后对该券跑单券计算。"
     - "【原因 B·业务校验】按 errorMsg 中的业务对象核对——如'外部成交编号xxx未找到'则查互换交易表确认编号是否存在；'日期不能为空'则查调用方传值。"
-    - "【原因 C·写入失败】查 BOND_DAILY_INDICATOR 表结构和当日部分写入，清理残留后补跑。"
+    - "【原因 C·写入失败】查 BOND_DAILY_INDICATOR 表结构和当日部分写入。是否清理残留须由责任人按业务入口和幂等条件确认，不能跨模块清表。"
     - "【验证】修复后对受影响业务对象按原入口重放，确认不再抛 AppException。"

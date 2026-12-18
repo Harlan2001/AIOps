@@ -117,7 +117,7 @@ def test_paused_runbook_keeps_safety_disclaimers(suffix):
 # 每类一个能命中的最小日志样本（脱敏）。
 SAMPLES = {
     "app_exception": (
-        "DailyDVServiceImpl 178 :债券指标计算调用kslib出错-e\n"
+        "DailyDVServiceImpl 178 :债券指标计算失败\n"
         "com.kingstar.ceres.exception.AppException: 曲线不存在，请先构建曲线"),
     "bis_rdi_file_missing": (
         "[bis] [ERROR] RDIParseHandler 111 :\n"

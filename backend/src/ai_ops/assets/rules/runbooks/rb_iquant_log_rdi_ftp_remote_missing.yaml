@@ -11,7 +11,7 @@ finding:
   source_refs:
     - "ceres_bis @ 2dfdafc92489 · RdiDownloadHelper（SFTP 下载，remoteDirPrefix/date/）"
     - "关联：rb_iquant_log_bis_rdi_file_missing（本地文件不存在）、rb_iquant_log_rdi_download_failure_summary"
-  impact: "该文件未下载，后续导入步骤会因本地无文件失败。需确认上游投递记录。"
+  impact: 本轮 FTP 路径不可见。最终文件交付和下游导入状态待核实。
   cause_branches:
     - id: A
       name: 上游未投递该文件
@@ -45,3 +45,15 @@ default:
     - "【原因 B】修正 remoteDirPrefix 配置。"
     - "【原因 C】核对 initDate 或统一文件名日期规则。"
     - "【验证】复测下载，确认本地 ZIP 完整，核对导入任务。"
+
+# A 类技术取证分支，历史样本统计不参与单次诊断。
+technical_cases:
+- id: A24
+  service: rdi
+  contains: No such file or directory
+  summary: FTP 下载时报告远端路径不存在或不可见，尚未确认上游是否生成文件。
+  check: 从完整路径分离目录、文件和业务日，按连接与线程比对同次异常摘要和栈。
+  decision: 核查远端投递回执、可见范围、大小写和目录日期。仅同路径同轮次可合并，不能与跨日 BIS 导入关联。
+  verify: 实际下载完成并校验大小及完整性，独立确认下游接收。
+  source: FtpUtil 与 ftp4j，当前快照缺 RDI 服务源码
+  db: FTP 目录可见性以服务器日志为准，不能用数据库任务状态代替文件交付证据。

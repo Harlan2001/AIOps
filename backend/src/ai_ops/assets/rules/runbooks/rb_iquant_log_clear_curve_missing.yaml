@@ -66,7 +66,7 @@ finding:
       params_hint:
         calcDate: "报错日志的日期（generateDailyDV 入参 date，8位数字如 20261202）"
       interpretation:
-        note: "对比当日应计算的债券清单（SQL ① 的 queryAllTradeBond 结果）与已生成指标，缺失的即为受影响债券"
+        note: "对比当日应计算的债券清单（SQL ① 的 queryAllTradeBond 结果）与已生成指标，差集仅为待核实对象，须排除后续重试成功项"
   pending:
     - "从报错前同线程 INFO 日志提取 bondCode（'开始计算bondCode=...的债券每日指标'）和计算日期 date"
     - "跑 SQL ① 确认债券的 INTEREST_INDEX 是否有值（原因 B）"

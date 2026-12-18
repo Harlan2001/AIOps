@@ -48,21 +48,22 @@ finding:
       source_logic: |
         @RequestParam(value="instId") 严格区分大小写和名称。
         传 inst_id 或 INST_ID 均不匹配，Spring MVC 视为未传。
-  # 缺参是纯参数校验问题，不直接查库；但可查 T_BANK_PARTY_INFO 确认 instId 对应的机构是否存在
   queries:
-    - id: 1
-      title: 确认 instId 对应的机构记录是否存在
-      purpose: 若调用方传了 instId 但仍报缺参（原因 B/C），核对 instId 值在机构表里是否存在
-      readonly: true
-      sql: |
-        SELECT ID, PARTY_ID, INST_ID, FULL_NAME, ABBR_NAME
-        FROM T_BANK_PARTY_INFO
-        WHERE INST_ID = :instId
-      params_hint:
-        instId: "从同链路网关访问日志或调用方出站请求的 query string 提取"
-      interpretation:
-        returned_0: "instId 在机构表不存在 → 调用方传了错误值，需核对机构码来源"
-        returned_1: "机构记录正常，报错纯因参数未传到 bis（原因 A 或 B），修调用方/网关"
+  - id: 1
+    title: 按候选结果核对 trade_part
+    purpose: 只用于已关联的 Risk 调用。区分数据库 NULL、空串与回包省略。
+    readonly: true
+    precondition: 确认实例、授权模式和本次绑定值，缺参或无权限时停止。参考 SQL 不会自动执行。
+    sql: |
+      SELECT result_id, CASE WHEN trade_part IS NULL THEN 'null'
+             WHEN trim(trade_part) = '' THEN 'blank' ELSE 'value' END AS parameter_state
+      FROM risk.risk_result WHERE result_id = :resultId LIMIT 2
+    params_hint:
+      resultId: 同环境授权归档回包中的单个 resultId，不能取自任意粘贴文本
+    interpretation:
+      returned_0: 未匹配，核对归档时点和环境。
+      returned_1: 当前为空时对照历史值及同次出站，当前有值时核对映射和序列化。
+      returned_many: 候选主键不唯一，停止单行归因。
   pending:
     - "从同链路网关访问日志提取报错请求的完整 query string，确认 instId 是否在请求中"
     - "对比网关日志（出站）与 bis 入站请求，定位参数在哪一环节丢失"
@@ -79,3 +80,16 @@ default:
     - "【原因 B】网关丢参：对比网关出站与 bis 入站请求，查 ks-gateway query string 透传规则。"
     - "【原因 C】参数名不匹配：调用方参数名必须严格为 {missing_field}（区分大小写）。"
     - "【验证】修复后重放 /v1/inst/bank_party_info/query?{missing_field}=<值>，确认返回机构信息。"
+
+# A 类技术取证分支，历史样本统计不参与单次诊断。
+technical_cases:
+- id: A23
+  service: bis
+  contains: Required request parameter 'instId'
+  summary: Spring MVC 参数绑定未取得 instId，需分清调用前空值、传输缺失与绑定差异。
+  check: 核对机构查询接口及同一子调用的出入站参数。关联 Risk 时以 resultId 标识候选，不能仅凭同一 Trace 指定失败行。
+  decision: 待核对调用方的 instId。出站即缺失时追查 tradePart 映射与缓存分支；出站有值时核对网关转发、参数拼写和绑定类型。
+  verify: 验证 instId 有值和空值两条路径，核对同一子调用响应，不以外层 HTTP 200 认定已恢复。
+  source: fiims_risk a5868a99a99c · RiskResultServiceImpl.java:80–91 缓存未命中时传 tradePart；ceres_bis 2dfdafc92489 · IUserInfoRestful.java:51，UserInfoController.java:266
+  db: 仅按可信归档中的候选 resultId 查 risk.risk_result，区分 NULL、空串、未匹配及无权限。当前值须与事故时点分开。
+  path: /v1/inst/bank_party_info/query

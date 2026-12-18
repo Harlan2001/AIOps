@@ -10,7 +10,7 @@ finding:
   source_refs:
     - "ceres_swap @ f33eccf9163c · XXLJobConfig.java:15, 39（xxl.job.admin.addresses 配置传给执行器）"
     - "XXL-JOB 内部：XxlJobRemotingUtil -> AdminBizClient.registry -> ExecutorRegistryThread"
-  impact: "执行器无法向调度中心注册，调度中心看不到该执行器，故障窗口内的定时任务不会被分发执行。不影响已运行的实例。"
+  impact: 本轮注册连接超时。既有注册、其他节点和任务状态需另查。
   cause_branches:
     - id: A
       name: 调度中心地址配置错误或不可达
@@ -31,17 +31,30 @@ finding:
     - "第一步：核对 swap 进程生效的 xxl.job.admin.addresses（原因 A）"
     - "第二步：在执行器环境探测调度中心地址连通性（原因 A/C）"
     - "第三步：确认调度中心服务状态（原因 B）"
+    - "第四步：逐个比对计划触发、路由、执行回执和任务产物，仅列确实漏执行的实例，复核幂等"
   recovery:
     - "原因 A：修正 xxl.job.admin.addresses 配置，指向当前环境的调度中心地址"
     - "原因 B：启动调度中心服务（xxl-job-admin），确认进程存活"
     - "原因 C：联系网络运维开放执行器到调度中心的网络策略"
-    - "验证：在调度中心确认 swap 执行器重新上线；核对故障窗口内受影响任务的执行记录，需要补跑时先确认任务幂等"
+    - "验证：在调度中心确认 swap 执行器重新上线；逐个核对故障窗口内任务执行记录，仅补跑确实漏执行的实例，补跑前确认幂等"
 default:
-  root: "swap 执行器向 XXL-JOB 调度中心注册时连接超时。直接原因：① 调度中心地址配置错误或不可达；② 调度中心未启动或宕机；③ 网络策略/防火墙拦截。"
+  root: "swap 执行器向 XXL-JOB 调度中心注册时连接超时。直接原因：① 调度中心地址配置错误或不可达；② 调度中心未启动或宕机；③ 网络策略/防火墙拦截。一次注册超时不能推导故障窗口内所有任务未分发，需逐个核对仅列确实漏执行的实例。"
   action:
     - "【第一步·定位】核对 swap 进程生效的 xxl.job.admin.addresses。"
     - "【第二步·探测】在执行器环境 telnet 调度中心地址：不通+地址错→原因 A；不通+地址对→原因 C；通但注册失败→原因 B。"
     - "【原因 A】修正 xxl.job.admin.addresses 配置。"
     - "【原因 B】启动调度中心服务。"
     - "【原因 C】开放网络策略。"
-    - "【验证】调度中心确认执行器上线；核对故障窗口任务记录，补跑前确认幂等。"
+    - "【验证】调度中心确认执行器上线；逐个核对故障窗口任务记录，仅补跑确实漏执行的实例，补跑前确认幂等。"
+
+# A 类技术取证分支，历史样本统计不参与单次诊断。
+technical_cases:
+- id: A16
+  service: swap
+  contains: AdminBizClient.registry(
+  summary: XXL-JOB 执行器注册请求建连超时，未证明任务执行失败。
+  check: 核对执行器实例、运行时 adminAddresses 和同线程注册结果。
+  decision: 区分管理端地址和执行器回调地址。管理端无访问记录时查连接路径与监听，有记录时按请求时间排除其他重试。
+  verify: 同一执行器恢复注册并持续在线，独立核对超时窗口任务实例，勿直接补跑。
+  source: ceres_swap f33eccf9163c · XXLJobConfig.java:39 注入管理端地址；AdminBizClient.registry → XxlJobRemotingUtil:143
+  db: 如有调度中心授权，按实例和时间读取注册历史。业务表不能证明注册成功。

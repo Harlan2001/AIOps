@@ -1,5 +1,21 @@
-"""用本次取证结果解释影响与下一步。业务依赖仅供调查，不能当作现场事实。"""
+"""用本次取证结果解释影响与下一步。业务依赖仅供调查，不能当作现场事实。
+
+B0 分支状态框架（交接书 §4）：现象、原因、影响、恢复四维度独立计算。
+分支状态：已支持 / 已排除 / 待核实 / 有冲突 / 不适用。
+证据需有 ID、来源类型、观测时间、对象键、字段状态、值摘要和可信范围。
+"""
 from typing import NamedTuple
+
+# ---- B0 分支状态 ----
+# 五种状态对应交接书 §4 的判定规则表。
+BRANCH_STATES = ("supported", "excluded", "pending", "conflict", "not_applicable")
+_STATE_CN = {
+    "supported": "已支持", "excluded": "已排除", "pending": "待核实",
+    "conflict": "有冲突", "not_applicable": "不适用",
+}
+# 四维度独立计算：现象可已确认、原因仍待核实、影响只有候选、恢复尚未验证。
+DIMENSIONS = ("phenomenon", "cause", "impact", "recovery")
+_DIM_CN = {"phenomenon": "现象", "cause": "原因", "impact": "影响", "recovery": "恢复"}
 
 
 class Scenario(NamedTuple):
@@ -88,6 +104,8 @@ def _interpret(snapshot, key):
                 "not_configured": "数据源未配置，联系管理员核对授权环境。",
                 "not_run": "查询条件或授权范围不满足，先补齐业务键并核对环境。",
                 "ready": "已准备查询，尚未取得当前快照。"}.get(status, "尚无取证结果。")
+    # B0：截断时显示已核对范围、未核对项，不把上限当成总量
+    truncated = snapshot.get("truncated")
     if counts := snapshot.get("counts"):
         matched, empty = counts["matched"], counts["empty"]
         missing = counts["not_found"]
@@ -101,6 +119,8 @@ def _interpret(snapshot, key):
             note = "已匹配记录当前均有值，优先对照历史值与出站参数。"
         if missing:
             note += f"另有 {missing} 条未匹配，需核对历史归档。"
+        if truncated:
+            note += f"结果已截断（至少 {matched} 条），不能当作总量，不外推整批。"
         return note + " 当前快照不能单独证明故障时的值。"
     n = snapshot.get("matched", len(snapshot.get("rows") or []))
     if not n:
@@ -109,7 +129,7 @@ def _interpret(snapshot, key):
         rows = [dict(zip(snapshot.get("cols", []), row)) for row in snapshot.get("rows", [])]
         parents = [r for r in rows if str(r.get("step_id")) == "0"]
         steps = [r for r in rows if str(r.get("step_id")) != "0"]
-        if snapshot.get("truncated") or len(parents) != 1 or len(steps) != 1:
+        if truncated or len(parents) != 1 or len(steps) != 1:
             return "父任务和步骤未形成唯一的一对，需补查执行批次和重试记录。"
         task = str(parents[0].get("task_status"))
         return {"-1": "父任务当前失败，核对步骤错误和上游投递回执。",
@@ -119,8 +139,152 @@ def _interpret(snapshot, key):
     if key == "clear-curve":
         return "已找到当前日度指标，需复核生成时间、指标完整性与同日曲线发布。"
     if n > 1:
-        return "当前匹配多行，核对筛选条件、有效期与业务唯一键，不直接清理记录。"
+        note = "当前匹配多行，核对筛选条件、有效期与业务唯一键，不直接清理记录。"
+        if truncated:
+            note += f"结果已截断（至少 {n} 条），不能当作总量，不外推整批。"
+        return note
     return "当前仅匹配一行。请对照故障时的筛选条件和记录状态。"
+
+def _evidence_index(finding, evidence):
+    """从 finding.fields 和流程证据构建证据索引（B0 §2）。
+
+    每条证据：ID、来源类型、观测时间、对象键、字段状态、值摘要、可信范围。
+    历史值和当前值不共用一个字段——分别建条目。
+    """
+    def preview(value):
+        return "" if value is None else str(value)[:160]
+
+    index = {}
+    eid = 0
+    for field in finding.get("fields", []) + (evidence.get("facts") or []):
+        eid += 1
+        key = "E%d" % eid
+        index[key] = {
+            "source": "日志所见字段", "field": field["label"],
+            "state": "value" if field.get("value") not in (None, "") else "missing",
+            "value": preview(field.get("value")),
+            "scope": "本次报错日志",
+        }
+    for item in (evidence.get("evidence") or []):
+        eid += 1
+        key = "E%d" % eid
+        index[key] = {
+            "source": item.get("source", "同次日志"), "field": item.get("label", ""),
+            "state": "value" if item.get("detail") not in (None, "") else "observed",
+            "value": preview(item.get("detail")),
+            "scope": "关联日志，需核对业务键", "observed_at": item.get("time"),
+        }
+    # BIS 专项的参数证据（调用前/出站/入站）
+    for row in (evidence.get("parameter_evidence") or []):
+        eid += 1
+        key = "E%d" % eid
+        index[key] = {
+            "source": row.get("source", "参数取证"), "field": row.get("label", ""),
+            "state": row.get("state", "unknown"),
+            "value": preview(row.get("value")),
+            "scope": "同次子调用", "call_id": evidence.get("call_id"),
+        }
+    return index
+
+
+def _branches(finding, evidence, rule=""):
+    """只使用本分支的结构化证据。中文判据用于展示，不参与字符串推理。"""
+    index = _evidence_index(finding, evidence)
+    cause = evidence.get("cause") or {}
+    fields = {ev["field"]: key for key, ev in index.items()}
+    out = []
+    for branch in finding.get("cause_branches", []):
+        bid = branch["id"]
+        state, ids = "pending", []
+        gap = branch.get("entry_evidence") or branch.get("condition") or "需人工核实现场证据"
+        if rule == "bis_missing_request_parameter":
+            field = fields.get("缺失参数")
+            outbound = fields.get("调用方出站 instId")
+            inbound = fields.get("BIS 入站 instId")
+            if field and index[field]["value"] != "instId":
+                state, ids = "not_applicable", [field]
+            elif evidence.get("parameter_evidence"):
+                ids = [key for key in (outbound, inbound) if key and index[key]["state"] != "unknown"]
+                sent = index[outbound]["state"] if outbound else "unknown"
+                received = index[inbound]["state"] if inbound else "unknown"
+                ambiguous = [key for key, ev in index.items() if ev["state"] == "ambiguous"]
+                if ambiguous or received == "value" or cause.get("conflict"):
+                    state = "conflict"
+                    ids = list(dict.fromkeys(ids + ambiguous))
+                    gap = "核对子调用、入站采集点和参数绑定记录"
+                elif bid == "A":
+                    gap = "取得同次子调用完整出站请求，确认是否携带 instId"
+                    if sent == "value":
+                        state = "excluded"
+                    elif sent == "missing" and cause.get("status") == "localized":
+                        state = "supported"
+                elif bid == "B":
+                    gap = "对比同次子调用的完整出站与入站记录"
+                    if sent == "missing":
+                        state = "excluded"
+                    elif sent == "value" and received == "missing" and cause.get("status") == "localized":
+                        state = "supported"
+                elif bid == "C":
+                    gap = "核对原始请求中的参数拼写和大小写"
+        elif rule == "front_quote_multiple_rows" and bid == "A":
+            count_id = fields.get("实际返回行数")
+            value = index[count_id]["value"] if count_id else ""
+            if value.isdecimal() and int(value) > 1:
+                state, ids = "supported", [count_id]
+        elif rule == "bis_trader_relation_multiple_rows" and bid in ("A", "B"):
+            ids = [fields[k] for k in ("operatorId", "traderId") if k in fields]
+            values = [index[k]["value"] for k in ids]
+            if values == ["（空）", "（空）"]:
+                state = "supported" if bid == "A" else "excluded"
+            elif bid == "A" and any(v not in ("", "（空）", "null", "（缺失）") for v in values):
+                state = "excluded"
+            gap = "核对同次查询的 operatorId 和 traderId 原始入参"
+        out.append({"id": bid, "name": branch["name"], "state": state, "state_cn": _STATE_CN[state],
+                    "summary": branch["name"], "evidence_ids": ids,
+                    "missing": [gap] if state in ("pending", "conflict") else []})
+    return out, index
+
+
+def _dimensions(diagnostic, finding, evidence, branches):
+    """四维度独立计算（B0 §4）：现象/原因/影响/恢复各自有状态。
+
+    现象可已确认、原因仍待核实、影响只有候选、恢复尚未验证。
+    多个支持分支可同时成立，不按列表第一项强行择一。
+    """
+    cause = evidence.get("cause") or {}
+    any_supported = any(b["state"] == "supported" for b in branches)
+    any_conflict = any(b["state"] == "conflict" for b in branches) or bool(cause.get("conflict"))
+    # 现象：finding.status=observed 即现象已确认
+    phenomenon = "confirmed" if finding.get("status") == "observed" else "pending"
+    # 原因：有 supported 分支且无冲突才算 confirmed；否则 pending
+    cause_state = "confirmed" if (any_supported or cause.get("status") == "localized") else "pending"
+    if any_conflict:
+        cause_state = "conflict"
+    # 只有同一业务对象的明确回执才能提升状态。任务成功和查询成功均不代表业务恢复。
+    candidates = (diagnostic.get("call_analysis") or {}).get("candidates") or evidence.get("candidates")
+    impact_state = "candidate" if candidates else "pending"
+    recovery_state = "unverified"
+    receipt = evidence.get("business_receipt") or {}
+    object_key = evidence.get("object_key")
+    if (object_key and receipt.get("object_key") == object_key and receipt.get("source")
+            and receipt.get("checked_at") and receipt.get("verified") is True):
+        if receipt.get("impacted") is True:
+            impact_state = "confirmed"
+        if receipt.get("recovered") is True:
+            recovery_state = "recovered"
+    return {
+        "phenomenon": {"state": phenomenon, "state_cn": _DIM_STATE_CN.get(phenomenon, phenomenon)},
+        "cause": {"state": cause_state, "state_cn": _DIM_STATE_CN.get(cause_state, cause_state)},
+        "impact": {"state": impact_state, "state_cn": _DIM_STATE_CN.get(impact_state, impact_state)},
+        "recovery": {"state": recovery_state, "state_cn": _DIM_STATE_CN.get(recovery_state, recovery_state)},
+    }
+
+
+_DIM_STATE_CN = {
+    "confirmed": "已确认", "pending": "待核实", "conflict": "有冲突",
+    "candidate": "候选", "unverified": "未验证", "recovered": "已恢复",
+}
+
 
 def explain(diagnostic, flow=None):
     """在合并本次和前序步骤后重新计算，避免把上次查询带入新报告。"""
@@ -137,9 +301,12 @@ def explain(diagnostic, flow=None):
     conclusion = cause.get("detail") or diagnostic.get("root") or evidence.get("detail")
     if cause.get("title") and cause.get("detail"):
         conclusion = f"{cause['title']}。{cause['detail']}"
-    next_action = evidence.get("next_action") or evidence.get("action") or profile.check
+    guide = diagnostic.get("action") if finding.get("technical_case") else None
+    next_action = evidence.get("next_action") or evidence.get("action") or (guide[0] if guide else profile.check)
     team = cause.get("team") or evidence.get("team") or f"{service} 值班人员"
     pending = (evidence.get("scope") or {}).get("blockers") or evidence.get("pending") or []
+    if guide:
+        pending = list(dict.fromkeys([*pending, *finding.get("pending", [])]))
     sources = list(finding.get("source_refs", []))
     if risk:
         sources.append("RiskResultServiceImpl.java:78–93 · 风控列表逐条读取交易对手，按标识复用查询，取得机构后回填简称。")
@@ -155,14 +322,15 @@ def explain(diagnostic, flow=None):
     glossary = [{"name": k, "meaning": _FIELDS[k], "value": fields.get(k)} for k in keys]
     impact = []
     metrics = []
+    candidates = case.get("candidates") or evidence.get("candidates") or []
     if case:
-        impact.append({"state": "已确认", "text": "BIS 缺少 instId，本次机构查询未通过参数校验。"})
-        if gateway := next((c for c in case["calls"] if c.get("http_status")), None):
+        if rule == "bis_missing_request_parameter" and fields.get("缺失参数") == "instId":
+            impact.append({"state": "已确认", "text": "BIS 缺少 instId，本次机构查询未通过参数校验。"})
+        if gateway := next((c for c in case.get("calls", []) if c.get("http_status")), None):
             impact.append({"state": "已观测", "text": f"网关外层 HTTP {gateway['http_status']}，需单独核对业务内容。"})
         if summary := case.get("risk_response"):
             impact.append({"state": "已观测", "text": f"本页返回 {summary['count']} 条，"
                            f"{summary['omitted']} 条未输出 tradePart。回包省略字段不等同于数据库空值。"})
-            candidates = case["candidates"]
             metrics.append({"label": "候选记录", "value": len(candidates)})
             for field, label in [("order_id", "关联订单"), ("portfolio", "组合名称"), ("trade_id", "关联成交")]:
                 values = {r[field] for r in candidates if r.get(field)}
@@ -193,8 +361,36 @@ def explain(diagnostic, flow=None):
             checks.append({"state": "取证受阻", "text": step["interpretation"]})
     if checks and not localized:
         next_action = checks[0]["text"] + " " + next_action
+    # B0 分支状态框架：四维度独立计算 + 分支结论 + 证据索引 + 影响范围 + 恢复状态
+    branches, evidence_index = _branches(finding, evidence, rule)
+    dimensions = _dimensions(diagnostic, finding, evidence, branches)
+    localized = dimensions["cause"]["state"] == "confirmed"
+    if dimensions["cause"]["state"] == "conflict":
+        conclusion = "同次调用证据冲突，暂不能确认原因。"
+        next_action = "核对子调用标识、参数采集位置和业务键。"
+    if rule == "ftp_login_failure" and fields.get("FTP 同线程前序响应码") == "530":
+        conclusion = "同一线程紧邻登录失败前收到 FTP 530。服务端未接受登录，具体认证原因待查。"
+        next_action = "按该实例和时间核对服务端认证审计与客户端配置版本，勿反复试登。"
+    if rule == "bis_trader_relation_multiple_rows" and any(
+        b["id"] == "A" and b["state"] == "supported" for b in branches
+    ) and dimensions["cause"]["state"] != "conflict":
+        count = fields.get("实际返回行数")
+        conclusion = "同次查询的 operatorId 和 traderId 均为空，源码中的两个业务筛选条件都未生效。"
+        if count:
+            conclusion += f"单行查询实际返回 {count} 条。"
+        next_action = "沿同一调用核实上游参数生成与入口校验。无有效键，不复现无条件查询。"
+        for label in ("Bond 入参线索", "Bond 返回"):
+            if fields.get(label):
+                conclusion += fields[label]
+    orders = {row["order_id"] for row in candidates if row.get("order_id")}
+    impact_scope = {"candidate_orders": len(orders) or None, "confirmed_failed_orders": None}
+    recovery_state = dimensions["recovery"]["state"]
     return {"function": profile.function, "path": profile.path.split(" → "), "service": service,
             "localized": localized, "conclusion": conclusion or "需要更多现场证据。",
             "team": team, "next_action": next_action, "pending": pending, "metrics": metrics,
             "fields": glossary, "sources": list(dict.fromkeys(sources)), "impact": impact, "checks": checks,
-            "recovery": evidence.get("recovery") or finding.get("recovery") or ["从原业务入口复测，核对最终结果及后续日志。"]}
+            "recovery": evidence.get("recovery") or finding.get("recovery") or ["从原业务入口复测，核对最终结果及后续日志。"],
+            # B0 新增字段（旧报告缺这些字段时仍可读取——前端用 ?? 兜底）
+            "branches": branches, "evidence_index": evidence_index,
+            "dimensions": dimensions, "impact_scope": impact_scope,
+            "recovery_state": recovery_state}

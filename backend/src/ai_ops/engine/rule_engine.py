@@ -251,6 +251,8 @@ class Engine:
         rb = self._load_runbook(tcfg["runbook"])
         params_text = log.event_text if log else text
         params = self._build_params(params_text, ldate, tcfg, rb, base=record.get("params"))
+        if log:
+            params.setdefault("exception", iquant_log.exception_name(log.event_text) or "未记录异常类")
         res.update({"type": tcfg, "runbook": rb["id"], "params": params, "evidence": log.archive_evidence if log else []})
 
         return res, log
@@ -355,8 +357,11 @@ class Engine:
         res["verdict"] = "诊断完成"
         if log:
             header = log.header
-            result = iquant_log.finding(tcfg, rb, params, log.event_text, header, res["evidence"])
+            case = iquant_log.technical_case(rb, header, log.event_text)
+            result = iquant_log.finding(tcfg, rb, params, log.event_text, header, res["evidence"], case=case)
             res["finding"] = result
+            if tcfg["id"] == bis_call_analysis.BIS_MISSING_PARAMETER_RULE and not result.get("queries"):
+                res["action"] = result["pending"] + result["recovery"]
             if (tcfg["id"] == bis_call_analysis.BIS_MISSING_PARAMETER_RULE
                     and params.get("missing_field") == "instId"):
                 fields = {item["label"]: item["value"] for item in result["fields"]}
@@ -375,6 +380,19 @@ class Engine:
                 res["evidence_complete"] = False
             elif observed_root := (rb.get("finding") or {}).get("root_observed"):
                 res["root"] = self._fmt(observed_root, params)
+            if case:
+                res["root"] = case["summary"]
+                if params.get("rdi_file_path"):
+                    res["root"] += f" 日志文件路径：{params['rdi_file_path']}。"
+                if str(params.get("returned_rows", "")).isdecimal():
+                    res["root"] += f" 日志记录实际返回 {params['returned_rows']} 条。"
+                res["action"] = [case["check"], *result["pending"], case["verify"]]
+                if tcfg["id"] == "iquant_log_bis_trader_relation_multiple_rows":
+                    values = {f["label"]: f["value"] for f in result["fields"]}
+                    if values.get("operatorId") == values.get("traderId") == "（空）":
+                        res["root"] = "交易员双键为空，两个业务筛选条件均未生效。" + (
+                            f"实际返回 {params['returned_rows']} 条。" if params.get("returned_rows") else "")
+                        res["action"] = [*result["pending"], case["verify"]]
             if record.get("input_mode") == "text":
                 from ai_ops.iquant.report_analysis import explain
                 res["analysis"] = explain(res)

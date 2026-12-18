@@ -12,23 +12,34 @@ steps: []
 finding:
   requires: ["null_column"]
   source_refs:
-    - "通用数据库约束：NOT NULL constraint violation（GaussDB/PostgreSQL）"
-  impact: "当前写入被拒绝，事务回滚。不损坏已落库数据，但受影响记录未写入，需补跑。"
+    - "PostgreSQL · NOT NULL constraint violation：INSERT/UPDATE 时列为 NULL 被拒绝，SQLState 23502，消息含列名和表名"
+    - "PostgreSQL JDBC · org.postgresql.util.PSQLException 携带 SQLState 23502 和服务端 ERROR 正文"
+    - "MyBatis · ParameterHandler 绑定参数，#{} 占位符对应 Entity 字段为 null 时 INSERT 不含该列值"
+    - "MyBatis-Plus · Entity @TableField 注解映射列名，字段为 null 时默认不参与 INSERT（FieldStrategy.NOT_NULL）"
+    - "业务代码常见触发点：① 上游未传字段或查询返回空未判空；② @TableField 列名与表定义不一致；③ DBA 新增 NOT NULL 列未给默认值"
+  impact: "当前写入被拒绝，事务和整批处理结果待核对。是否补跑须核对事务边界和幂等条件。"
   cause_branches:
     - id: A
       name: 业务数据缺失（上游未传或查询返回空）
       condition: "写入字段对应的业务值为空"
-      source_logic: "调用方未传该字段、或查询返回空未判空就写入，Entity 字段为 null，INSERT 时该 NOT NULL 列拒绝"
+      source_logic: |
+        调用方未传该字段、或查询返回空未判空就写入，Entity 字段为 null。
+        MyBatis-Plus 默认 FieldStrategy.NOT_NULL，null 字段不参与 INSERT，
+        但该列在表上是 NOT NULL 且无默认值，PostgreSQL 拒绝写入，SQLState 23502。
       entry_evidence: "追溯写入参数来源，确认业务值为空"
     - id: B
       name: 字段映射错配（Entity 字段名与表列名不一致）
       condition: "业务值非空但未写入对应列"
-      source_logic: "Entity @TableField 注解的列名与实际表列名不一致，或 MyBatis 映射遗漏该字段，导致 INSERT 未包含该列"
+      source_logic: |
+        Entity @TableField 注解的列名与实际表列名不一致，或 MyBatis 映射遗漏该字段，
+        导致 INSERT 语句未包含该列。业务值有值但报错该列为空。
       entry_evidence: "业务值有值但报错该列为空，核对 @TableField 注解"
     - id: C
       name: 表结构变更未同步代码
       condition: "近期表结构变更（加列并设 NOT NULL）"
-      source_logic: "DBA 新增 NOT NULL 列但未给默认值，代码未同步写入该列"
+      source_logic: |
+        DBA 新增 NOT NULL 列但未给默认值，代码未同步写入该列。
+        INSERT 语句不含新列，PostgreSQL 因该列 NOT NULL 且无默认值拒绝写入。
       entry_evidence: "近期有 DDL 变更，新增 NOT NULL 列"
   queries:
     - id: 1
@@ -55,9 +66,9 @@ finding:
     - "原因 A：修业务数据来源，保证写入时该字段非空；或入口加校验拒绝空值"
     - "原因 B：修正 Entity @TableField 注解，确保列名与表定义一致"
     - "原因 C：DBA 给新列加默认值，或代码同步写入该列"
-    - "验证：修正后用原操作复测，确认写入成功；补跑受影响记录"
+    - "验证：修正后用原操作复测，确认写入成功。是否补跑受影响记录须核对事务边界和幂等条件，不能盲目重试"
 default:
-  root: "数据库因 {null_column} 为空拒绝了写入（表 {table}）。直接原因：① 业务数据缺失；② 字段映射错配；③ 表结构变更未同步代码。"
+  root: "数据库因 {null_column} 为空拒绝了写入（表 {table}）。直接原因：① 业务数据缺失；② 字段映射错配；③ 表结构变更未同步代码。有默认值不代表显式 NULL 会被替代，一次写入被拒绝也不足以证明整批回滚。"
   action:
     - "【第一步·定位】从异常消息提取非空字段名 {null_column} 和目标表 {table}。"
     - "【第二步·判因】追溯业务值来源，空值→原因 A；值非空但报错→原因 B（映射错配）；近期加列→原因 C。"
@@ -65,4 +76,4 @@ default:
     - "【原因 A】修业务数据来源，入口加校验。"
     - "【原因 B】修正 @TableField 注解。"
     - "【原因 C】加默认值或代码同步写入。"
-    - "【验证】原操作复测，补跑受影响记录。"
+    - "【验证】原操作复测确认写入成功。是否补跑受影响记录须核对事务边界和幂等条件。"

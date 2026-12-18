@@ -4,40 +4,51 @@ title: 协议反序列化失败
 steps: []
 finding:
   source_refs:
-    - "通用协议异常：protobuf/protostuff 反序列化失败"
-  impact: "单条报文解析失败会被丢弃，影响该条行情/消息处理；批量失败会阻塞消费线程，影响后续消息处理。"
+    - "Google protobuf · com.google.protobuf.InvalidProtocolBufferException：报文解析失败（字段缺失、wire type 不匹配、tag 越界）"
+    - "protostuff · io.protostuff.ProtostuffException：protostuff 反序列化失败（字段类型不匹配、报文截断）"
+    - "业务代码常见模式：ProtoBufUtil.deserialize(bytes, clazz) 或 Schema<T> 反序列化，失败时常包装成 RuntimeException 抛出"
+    - "业务代码常见触发点：① 收发两端 proto 版本不一致（发版后字段增删/类型变更）；② 单条报文损坏（网络丢字节/截断）；③ 消息路由错配（subType→clazz 映射错）"
+  impact: "单条报文解析失败会影响该条行情/消息处理；批量失败会阻塞消费线程，影响后续消息处理。不能直接丢弃报文，须保留受控引用和校验信息。"
   cause_branches:
     - id: A
       name: 收发两端协议/实体版本不一致（发版导致）
       condition: "报错时点近期有发版，且批量报文失败"
-      source_logic: "发送方发版后 protobuf 消息结构变更（字段增删/类型变更），接收方用旧版本 proto 解析失败"
+      source_logic: |
+        发送方发版后 protobuf 消息结构变更（字段增删/类型变更/标签号重排），
+        接收方用旧版本 proto 解析时 wire type 不匹配或字段越界，抛 InvalidProtocolBufferException。
+        特征：批量报文失败而非单条，报错时点近期有发版。
       entry_evidence: "报错时点近期有发版；批量消息失败而非单条"
     - id: B
       name: 单条报文损坏或字段值越界
       condition: "偶发单条失败，其他报文正常"
-      source_logic: "网络传输丢字节、报文被截断、或某字段值超出类型范围（如超长字符串），单条解析失败"
+      source_logic: |
+        网络传输丢字节、报文被截断、或某字段值超出类型范围（如超长字符串、嵌套深度超限），
+        单条解析失败。与原因 A 区别：偶发单条，同类型其他报文正常。
       entry_evidence: "偶发单条失败，同类型其他报文正常"
     - id: C
       name: 消息类型路由错配
       condition: "报文被分发给错误的处理器/目标类"
-      source_logic: "MQ/路由按 subType/flowId 分发，配置错配导致报文发给错误的反序列化目标类"
+      source_logic: |
+        MQ/路由按 subType/flowId 分发到对应处理器，配置错配导致报文发给错误的反序列化目标类。
+        堆栈显示的 clazz 与报文实际类型不符，checkcast 或 parse 失败。
       entry_evidence: "堆栈显示的 clazz 与报文实际类型不符"
   pending:
     - "第一步：从堆栈定位反序列化入口（ProtoBufUtil.deserialize 等），记录 flowId/subType/clazz"
     - "第二步：确认是单条还是批量失败（区分原因 A 和 B）"
     - "第三步：核对报文发送方与本服务是否近期发版（原因 A）"
+    - "第四步：保留原报文的受控引用和校验信息，核对双方协议、消息路由和版本"
   recovery:
     - "原因 A：统一收发两端的 proto/实体版本，发版时确保兼容；必要时回退至兼容版本"
-    - "原因 B：单条脏数据丢弃并告警，不影响消费；抓取原始报文分析损坏原因"
+    - "原因 B：保留原报文的受控引用和校验信息，抓取原始报文分析损坏原因。不能直接丢弃，须隔离验证重解码后核账"
     - "原因 C：核对消息路由配置（subType→clazz 映射），修正分发逻辑"
     - "补充反序列化异常捕获与降级，避免坏报文持续占用消费线程"
     - "验证：用原报文复现解析，确认修复后正常；批量场景确认消费进度恢复"
 default:
-  root: "协议反序列化失败：{exception}。收到的报文无法按 protobuf/protostuff 解析。直接原因：① 收发两端协议版本不一致（发版）；② 单条报文损坏；③ 消息类型路由错配。"
+  root: "协议反序列化失败：{exception}。收到的报文无法按 protobuf/protostuff 解析。当前已确认的是解析失败，须保留原报文的受控引用和校验信息。直接原因：① 收发两端协议版本不一致（发版）；② 单条报文损坏；③ 消息类型路由错配。"
   action:
     - "【第一步·定位】从堆栈定位反序列化入口，记录 flowId/subType/clazz。"
     - "【第二步·判因】批量失败+近期发版→原因 A；偶发单条→原因 B；clazz 与报文不符→原因 C。"
     - "【原因 A】统一收发两端 proto 版本，必要时回退。"
-    - "【原因 B】单条丢弃告警，抓取原始报文分析。"
+    - "【原因 B】保留原报文的受控引用和校验信息，抓取原始报文分析。不能直接丢弃，须隔离验证重解码后核账。"
     - "【原因 C】核对消息路由配置。"
     - "【验证】原报文复现解析；批量场景确认消费进度恢复。"

@@ -9,18 +9,25 @@ steps: []
 finding:
   requires: ["null_expression"]
   source_refs:
-    - "通用 Java 异常：java.lang.NullPointerException（JVM 17+ 辅助消息）"
+    - "JVM · java.lang.NullPointerException：字节码层在 aconst_null 后的对象字段访问/方法调用/数组取值时抛出（athrow 指令）"
+    - "JVM 17+ · NullPointerException 携带辅助消息 'because \"xxx\" is null'，由 HotSpot AbstractInterpreter 在编译期生成空指针分析，直接指出空引用表达式"
+    - "业务代码常见触发点：① 查询/MQ/Feign 返回 null 后直接访问字段（未判空）；② @Autowired/@Resource 注入失败导致字段为 null"
   impact: "当前请求/任务中断，调用方收到 500 错误。不损坏数据，但批量任务可能跳过受影响记录。"
   cause_branches:
     - id: A
       name: 业务输入或上游结果为空
       condition: "空引用表达式指向查询/调用/入参的结果"
-      source_logic: "数据库查询、Feign 调用、MQ 解析返回 null，业务代码直接访问字段未判空"
+      source_logic: |
+        数据库查询、Feign 调用、MQ 解析返回 null，业务代码直接访问字段未判空。
+        JVM 17+ 辅助消息 {null_expression} 指出具体空引用表达式，
+        对照堆栈行号即可定位是哪个变量为空。
       entry_evidence: "JVM 提示的空引用表达式是某个变量/字段的 getter 链"
     - id: B
       name: 注入对象未初始化
       condition: "空引用表达式指向 @Autowired/@Resource 字段"
-      source_logic: "Bean 注入失败（条件不满足、扫描包路径错、依赖缺失），字段为 null"
+      source_logic: |
+        Bean 注入失败（@ConditionalOnProperty 条件不满足、扫描包路径错、依赖缺失），
+        字段为 null。JVM 17+ 辅助消息指向注入字段名（如 'because \"xxxService\" is null'）。
       entry_evidence: "JVM 提示的空引用表达式是某个 Service/Mapper 字段"
   pending:
     - "第一步：用 JVM 提示的空引用表达式 {null_expression} 对照源码行，确认空对象是什么"
@@ -30,7 +37,7 @@ finding:
     - "原因 B：核对 Bean 注入条件（@ConditionalOnProperty/包扫描），确认依赖和配置齐全"
     - "验证：用原业务场景复测，覆盖有效数据和缺值分支"
 default:
-  root: "JVM 指出 {null_expression} 为空，Java 代码访问该引用时失败。直接原因：① 业务输入或上游结果为空未判空；② 注入对象未初始化。"
+  root: "Java 代码访问空引用时失败，日志中的空引用表达式为 {null_expression}。可能原因：① 业务输入或上游结果为空未判空；② 注入对象未初始化。"
   action:
     - "【第一步·定位】用 JVM 提示的空引用表达式 {null_expression} 对照源码行，确认空对象是什么。"
     - "【第二步·判因】空对象是查询/调用返回值→原因 A；是注入字段→原因 B。"
