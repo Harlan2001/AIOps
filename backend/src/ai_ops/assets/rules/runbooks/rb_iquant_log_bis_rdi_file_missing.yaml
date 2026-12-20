@@ -1,8 +1,9 @@
-# 55 环境 runtime.log，2026-12-02 08:00:00.840 +0800。
-# RDIParseHandler:111 记录 FileNotFoundException，栈指向 parserHandler:94，标准利率互换 ZIP 不存在。
-# 源码：ceres_bis dev-2.0.0 @ 2dfdafc92489。
-# bis-service/src/main/java/com/kingstar/ceres/bis/handler/RDIParseHandler.java:37-54、92-112、122-136。
-# RDIImportThread.java:80-113 根据导入返回值填写步骤结果；部署构件 commit 尚未独立核对。
+# ceres_bis @ 2dfdafc92489
+# 报错栈：RDIParseHandler.java:94（parserHandler，new ZipFile(path) 抛 FileNotFoundException）
+# 调用链：RDIImportThread.run → doRdiImport → RDIParseHandler.handler(type,path,initDate) → parserHandler
+# 文件名构造：BaseInitUtils.getRDIFileName(type, localDir, initDate) = localDir + "<中文文件名>_<业务日期>.xml.zip"
+# 下载：RdiDownloadHelper.downloadFileByDir —— SFTP 从 remoteDirPrefix/<date>/ 下载到 localDir/<date>/
+# 任务记录：T_INIT_TASK（TASK_ID=20 为 RDI 导入，STEP_STATUS 1正常/0失败，TASK_STATUS 2成功/-1失败/0未执行/1执行中）
 id: rb_iquant_log_bis_rdi_file_missing
 title: bis RDI 导入文件不存在
 extra_params:
@@ -17,17 +18,108 @@ extra_params:
     evidence_label: 失败位置
 steps: []
 finding:
-  source_refs:
-    - "ceres_bis @ 2dfdafc92489 · RDIParseHandler.java:37–54, 92–112, 122–136"
   requires: [rdi_file_path]
+  source_refs:
+    - "ceres_bis @ 2dfdafc92489 · RDIParseHandler.java:92-112（parserHandler，new ZipFile(path) 打开 ZIP）"
+    - "ceres_bis @ 2dfdafc92489 · RDIImportThread.java:80-113（doRdiImport，path 由构造传入）"
+    - "ceres_bis @ 2dfdafc92489 · RdiImportHelper.java:244（new RDIImportThread，path=BaseInitUtils.getRDIFileName）"
+    - "ceres_bis @ 2dfdafc92489 · BaseInitUtils.java:489-530（getRDIFileName，文件名=localDir+中文名_日期.xml.zip）"
+    - "ceres_bis @ 2dfdafc92489 · RdiDownloadHelper.java:48-80（SFTP 下载 remoteDirPrefix/date/ → localDir/date/）"
+    - "表 T_INIT_TASK · 字段 ID/OP_DATE/CATEGORY_CODE/TASK_ID/STEP_ID/STEP_STATUS/TASK_STATUS/ERROR_MSG"
+  cause_branches:
+    - id: A
+      name: SFTP 下载失败或未下载，本地无文件
+      condition: "localDir/<date>/ 目录下不存在对应 ZIP"
+      source_logic: |
+        RdiImportHelper.rdiImport 第 123-135 行：无下载组件时记录文件就绪，仅实际下载返回 false 时，
+        会 log.error 但流程继续；若下载线程未成功（SFTP 不通/远端无文件/认证失败），本地 localDir/date/ 为空，
+        getRDIFileName 拼出的路径指向不存在的文件，parserHandler new ZipFile 即抛 FileNotFoundException。
+      entry_evidence: "查同线程向前日志是否有 'download remote rdi file failed' 或 'rdi file download from remote sftp server err'"
+    - id: B
+      name: 文件名构造与实际文件不匹配（日期或类型错配）
+      condition: "本地目录有 ZIP，但文件名与 getRDIFileName 拼出的不一致"
+      source_logic: |
+        getRDIFileName 按 rdiType 拼中文文件名 + initDate，如 '债券信息_银行间_20261202.xml.zip'。
+        若上游投递的文件名日期与 initDate 不一致（跨日、补跑昨日数据用今日日期），
+        或 rdiType 枚举映射错配，拼出的 path 指向不存在的文件名。
+      entry_evidence: "对比 localDir/date/ 下实际文件名与报错路径 {rdi_file_path}"
+    - id: C
+      name: 权限不足无法读取文件
+      condition: "文件存在但服务账号无读取权限"
+      source_logic: |
+        parserHandler 用 new ZipFile(path, GBK) 打开文件，文件存在但无读权限时，
+        抛 FileNotFoundException (Permission denied) 而非 (No such file or directory)。
+        注意：本规则匹配的是 'No such file or directory'，权限问题通常走另一条 runbook，
+        但若日志被笼统记录需结合文件系统核对区分。
+      entry_evidence: "异常消息含 'Permission denied' 则属权限问题，含 'No such file or directory' 则属 A/B"
+    - id: D
+      name: localDir 配置错误或路径不存在
+      condition: "配置的 localDir 本身不存在或指向错误目录"
+      source_logic: |
+        localDir 由外部传入 rdiImport(initDate, code, localDir, type)，若配置的本地目录不存在，
+        getRDIFileName 拼出的路径父目录就不存在，必然 FileNotFoundException。
+      entry_evidence: "检查 localDir 配置项（通常为 application.yml 的 rdi.local-dir 或启动参数）"
+  queries:
+  - id: 1
+    title: 按四键核对导入步骤
+    purpose: 检查当前任务状态和最近更新时间，回查原始操作日志区分不同尝试。
+    readonly: true
+    precondition: 确认实例、授权模式和本次绑定值，缺参或无权限时停止。参考 SQL 不会自动执行。
+    sql: |
+      SELECT id, op_date, category_code, task_id, step_id, task_status, step_status,
+             error_msg, last_updated_time
+      FROM bond.t_init_task
+      WHERE op_date = :day AND category_code = :category
+        AND task_id = :task AND step_id = :step
+      ORDER BY last_updated_time DESC NULLS LAST, id LIMIT 2
+    params_hint:
+      day: 同轮 opDate 文本
+      category: 同轮 categoryCode，保留前导零
+      task: 任务号，数值
+      step: 步骤号，数值
+    interpretation:
+      returned_0: 核对实例、归档和四键。零行不能证明任务未执行。
+      returned_1: 检查更新时间和结果，最新记录可能覆盖历史尝试。
+      returned_many: 检查实际模式和唯一约束，暂停自动判因。
   pending:
-    - "核对同业务日的文件投递记录，以及对应任务和步骤的最终落库状态。"
+    - "从同线程向前日志提取 initDate（enter rdi import run,date=）和 categoryCode"
+    - "在 bis 服务器上检查 {rdi_file_path} 的父目录是否存在、是否有同名 ZIP"
+    - "查同线程日志是否有 'download remote rdi file failed'（原因 A）或 'rdi file download from remote sftp server err'"
   recovery:
-    - "核对原步骤和父任务状态、目标数据及同一路径的文件打开结果。"
+    - "原因 A（下载失败）：检查 SFTP 连通性（host/port/account），确认远端 remoteDirPrefix/date/ 有文件。是否重新触发下载由责任人按投递回执和同批状态决定"
+    - "原因 B（文件名错配）：核对上游投递的文件名日期与 initDate 是否一致；若补跑昨日数据，initDate 应为业务日而非自然日"
+    - "原因 C（权限）：修正服务账号对 localDir 的读取权限"
+    - "原因 D（localDir 配置）：修正 application.yml 的 rdi.local-dir 配置，确保目录存在且有写权限"
+    - "补齐文件后是否补跑失败步骤，须先核对同日同类任务是否已成功、目标表当日是否已有部分写入，避免重复导入。clearOldData 按 CREATE_TIME >= initDate 清理起始日及其后的数据，是否覆盖已有写入需责任人确认"
+    - "复测须同时验证：文件已下载、对应导入步骤状态、目标表数据日期与下游读取结果。任务状态变绿不能单独证明恢复"
 default:
-  root: "bis 在报错时未找到 RDI 导入文件 {rdi_file_path}。该次导入在打开 ZIP 时失败。按源码，失败发生在清理旧数据和写入之前。"
+  root: "bis RDI 导入在 parserHandler 打开 ZIP 时抛 FileNotFoundException，文件 {rdi_file_path} 不存在。当前已确认的是本地文件缺失，需区分这是文件、步骤还是表结果层面的问题。直接原因有四种：① SFTP 下载失败导致本地无文件；② 文件名构造与实际文件不匹配（日期/类型错配）；③ 权限不足；④ localDir 配置错误。"
   action:
-    - "按报错时间和线程查看前后日志，确认业务日期、taskId、step 和 categoryCode。在 bis 所在环境只读检查 {rdi_file_path} 的父目录、日期、文件名和服务账号的读取权限。"
-    - "对照同一业务日的上游生成、上传或下载记录，确认文件在何处中断。路径配置有误时按变更流程修正。确认文件缺失时按现有投递流程补齐原始 ZIP，并检查压缩包可读取且内容对应同一业务日。"
-    - "待核对最终任务状态。对照同一业务日期、categoryCode 和 taskId，从授权的 T_INIT_TASK 查询 stepId=0 的任务及对应步骤。GET /v1/base_init/list 可辅助核对当前初始化日，历史日期以授权的数据库查询为准。日志中的任务状态更新请求还要核对实际落库结果。"
-    - "解析成功后源码会先清理旧数据再分批写入。先核对同日同类任务是否已成功、影响范围和已有数据的恢复方式，再用现有任务入口补跑失败步骤。"
+    - "【先核对范围】确认当前确认的是文件层面（本地无 ZIP）、步骤层面（导入任务状态）还是表结果层面（目标表当日数据）。三者不能互相替代"
+    - "【原因 A】查同线程日志是否有 'download remote rdi file failed'；在 bis 服务器检查 localDir/date/ 目录是否有文件；检查 SFTP 连通性和远端 remoteDirPrefix/date/。"
+    - "【原因 B】对比 localDir/date/ 下实际文件名与报错路径 {rdi_file_path}，核对中文文件名和日期是否与 getRDIFileName 规则一致。"
+    - "【原因 D】检查 application.yml 的 rdi.local-dir 配置，确保目录存在。"
+    - "【仍需责任人确认】补齐文件后是否补跑，须核对同批处理范围与后续写入：同日同类任务是否已成功、目标表当日是否已有部分写入、clearOldData 清理范围是否覆盖已有数据。在责任人确认前不要直接补跑"
+
+# A 类技术取证分支，历史样本统计不参与单次诊断。
+technical_cases:
+- id: A07
+  service: bis
+  contains: RDIParseHandler 52
+  summary: 外层处理器捕获文件打开异常。需识别同一异常是否在内层已经打印。
+  check: 按线程、路径和同轮任务回查 parserHandler 第 111 行，核对第 94 行栈帧。
+  decision: 同轮同路径且栈相符时归并为一次失败链；若路径不同或已进入下一步骤，保留独立事件。
+  verify: 原任务最后一次尝试无打开异常且步骤落库成功，确认未重复导入。
+  source: ceres_bis 2dfdafc92489 · RDIParseHandler.java:47,52 调用并捕获 parserHandler 异常
+  db: 以四键查 t_init_task，先确认重试轮次，同键当前值不能证明最初状态。
+  requires: FileNotFoundException
+- id: A13
+  service: bis
+  contains: RDIParseHandler 111
+  summary: ZIP 打开阶段抛出 FileNotFoundException，当前尚未证明发生了数据库写入。
+  check: 提取完整路径、日期、同轮任务与步骤，核对第 94 行打开的路径及应用进程可见性。
+  decision: 下载端有成功回执时核对交付时序、挂载和读取权限；否则找同日同文件下载记录。不能用不同日期的 FTP 错误推断本次原因。
+  verify: 确认同路径文件完整可读、解析结束、目标步骤最终状态成功，先核对部分提交风险。
+  source: ceres_bis 2dfdafc92489 · RDIParseHandler.java:94,110–112 打开 ZIP、记错并重新抛出
+  db: 只按 op_date、category_code、task_id、step_id 四键查询任务快照；缺任一项时暂停查库。
+  requires: FileNotFoundException

@@ -42,3 +42,28 @@ export function formatDateTime(value?: string | null): string {
     ? value
     : date.toLocaleString('zh-CN', { hour12: false })
 }
+
+function compactDate(year: number, month: number, day: number): string | null {
+  if (year < 2000 || year > 2099 || month < 1 || month > 12 || day < 1 || day > 31) return null
+  const parsed = new Date(Date.UTC(year, month - 1, day))
+  if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day) {
+    return null
+  }
+  return `${String(year)}${String(month).padStart(2, '0')}${String(day).padStart(2, '0')}`
+}
+
+// 从报错文本中提取业务日期（YYYYMMDD），移除日期选择控件后仍为后端提供日期参数。
+export function extractBusinessDate(text?: string | null): string | undefined {
+  if (!text) return undefined
+  const separated = /(?:^|[^\d])(20\d{2})[-/.](\d{1,2})[-/.](\d{1,2})(?!\d)/.exec(text)
+  if (separated) {
+    const date = compactDate(Number(separated[1]), Number(separated[2]), Number(separated[3]))
+    if (date) return date
+  }
+  const compact = /(?:^|[^\d])(20\d{2})(\d{2})(\d{2})(?!\d)/.exec(text)
+  if (compact) {
+    const date = compactDate(Number(compact[1]), Number(compact[2]), Number(compact[3]))
+    if (date) return date
+  }
+  return undefined
+}

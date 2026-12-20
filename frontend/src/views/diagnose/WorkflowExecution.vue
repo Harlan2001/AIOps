@@ -14,7 +14,7 @@ defineEmits<{ query: [string] }>()
       <small>运行编号 {{ flow.run_id }} · 版本 {{ flow.version }} · 第 {{ flow.revision }} 次更新</small>
     </header>
     <ol class="steps" aria-label="后端排障步骤">
-      <li v-for="(step, index) in flow.steps" :key="step.id" class="step">
+      <li v-for="(step, index) in flow.steps" :key="step.id" class="step" :class="{ working: running === step.id }" :data-step="step.id">
         <div class="step-header">
           <strong>{{ index + 1 }}. {{ step.title }}</strong>
           <span class="step-state" :data-state="step.state" aria-live="polite">
@@ -29,7 +29,9 @@ defineEmits<{ query: [string] }>()
             @click="$emit('query', step.id)"
           >{{ step.attempts?.length ? '重新执行只读查询' : '执行只读查询' }}</a-button>
         </div>
+        <p v-if="step.purpose" class="purpose">{{ step.purpose }}</p>
         <p>{{ step.detail }}</p>
+        <p v-if="step.interpretation" :key="flow.revision" class="interpretation">{{ step.interpretation }}</p>
         <small v-if="step.source">依据或参数来源 · {{ step.source }}</small>
 
         <details v-if="step.snapshot?.query" class="step-details" open>
@@ -58,7 +60,7 @@ defineEmits<{ query: [string] }>()
               <thead><tr><th v-for="column in step.snapshot.cols" :key="column" scope="col">{{ column }}</th></tr></thead>
               <tbody>
                 <tr v-for="(row, rowIndex) in step.snapshot.rows" :key="rowIndex">
-                  <td v-for="(value, columnIndex) in row" :key="columnIndex">{{ value ?? 'NULL' }}</td>
+                  <td v-for="(value, columnIndex) in row" :key="columnIndex" :class="{ absent: value == null || value === '' }">{{ value ?? 'NULL' }}</td>
                 </tr>
               </tbody>
             </table>
@@ -103,6 +105,7 @@ defineEmits<{ query: [string] }>()
               <li v-for="candidate in step.candidates" :key="candidate.result_id">
                 <code>{{ candidate.result_id }}</code>
                 <span v-if="candidate.order_id"> · 订单 {{ candidate.order_id }}</span>
+                <span v-if="candidate.portfolio"> · 组合 {{ candidate.portfolio }}</span>
                 <span v-if="candidate.trade_id"> · 成交 {{ candidate.trade_id }}</span>
               </li>
             </ul>
@@ -114,6 +117,12 @@ defineEmits<{ query: [string] }>()
 </template>
 
 <style scoped>
+.step .purpose {color:var(--text-secondary);font-size:13px}
+.step .interpretation {padding:8px 12px;background:var(--blue-soft);color:var(--blue-text);border-left:3px solid var(--brand);animation: reveal .45s ease-out}
+.step .absent {background:var(--warning-soft);color:var(--warning);font-weight:600}
+.step.working {box-shadow:inset 3px 0 var(--brand)}
+@keyframes reveal {from {background:var(--brand-soft)}}
+@media(prefers-reduced-motion:reduce){.step .interpretation{animation:none}}
 .workflow-execution { display: grid; gap: 12px; }
 .workflow-execution header { display: grid; gap: 2px; }
 .workflow-execution small { color: var(--text-secondary); overflow-wrap: anywhere; }

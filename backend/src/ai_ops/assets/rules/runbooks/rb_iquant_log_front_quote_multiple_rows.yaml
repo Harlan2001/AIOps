@@ -1,20 +1,90 @@
 # 55 环境 fiims-front-simu runtime.log，2026-11-11 04:34:22.663 +0800。
 # TooManyResultsException，现场样本 selectOne 返回 2 行；堆栈指向 updateOrderCounts:54 和 receiveMessage:109。
 # 源码：fiims_front dev-2.0.0 @ 46dfe7f525ba，实盘与模拟服务共用该源码包。
-# front-service/src/main/java/com/kingstar/ceres/front/service/impl/AutoSampleBondSummaryQuotesServiceImpl.java:50-85。
-# listener/mq/OriginalQuotationDataListener.java:81-109，resources/mapper/AutoSampleBondSummaryQuotesMapper.xml:5-8。
+# AutoSampleBondSummaryQuotesServiceImpl.java:50-54（updateOrderCounts，调用 selectByBondCodeAndDate）
+# listener/mq/OriginalQuotationDataListener.java:81-109（receiveMessage，MQ 消费入口）
+# mapper/AutoSampleBondSummaryQuotesMapper.xml:5-8（selectByBondCodeAndDate 的 SQL）
+# 表：AUTO_SAMPLE_BOND_SUMMARY_QUOTES · 字段 ID / BOND_CODE / TOTAL_ORDER_QTY / TOTAL_ORDER_COUNT / UPDATE_TIME
 id: rb_iquant_log_front_quote_multiple_rows
 title: fiims-front 行情汇总查询返回多行
+extra_params:
+  returned_rows:
+    regex: 'org\.apache\.ibatis\.exceptions\.TooManyResultsException:[^\r\n]*but found:\s*(\d+)'
+    evidence_label: 实际返回行数
 steps: []
 finding:
   source_refs:
-    - "fiims_front @ 46dfe7f525ba · AutoSampleBondSummaryQuotesServiceImpl.java:50–85 · OriginalQuotationDataListener.java:81–109"
+    - "fiims_front @ 46dfe7f525ba · AutoSampleBondSummaryQuotesServiceImpl.java:50-54（updateOrderCounts）"
+    - "fiims_front @ 46dfe7f525ba · OriginalQuotationDataListener.java:107–109,141–143（两个消费入口）"
+    - "fiims_front @ 46dfe7f525ba · AutoSampleBondSummaryQuotesMapper.xml:5-8（selectByBondCodeAndDate）"
+    - "表 AUTO_SAMPLE_BOND_SUMMARY_QUOTES · 字段 ID / BOND_CODE / TOTAL_ORDER_QTY / TOTAL_ORDER_COUNT / UPDATE_TIME"
+  # 直接原因：selectByBondCodeAndDate 按 bond_code + update_time 查询，预期单条，实际多条
+  cause_branches:
+    - id: A
+      name: 本次汇总单行查询返回多行
+      condition: "当次 selectOne 返回数大于 1。源码按双键筛选，实际绑定值仍需核实。"
+      source_logic: |
+        Mapper.selectByBondCodeAndDate 的 SQL：SELECT ... FROM AUTO_SAMPLE_BOND_SUMMARY_QUOTES
+        WHERE bond_code = #{bondCode} AND update_time = #{updateDate}
+        返回类型为单个 AutoSampleBondSummaryQuotes（非 List），MyBatis 对多行结果抛 TooManyResultsException。
+        正常流程：记录存在则 update，不存在则 insert，不应产生同券同日多条。
+        多条说明 insert 前的 select 存在并发窗口或历史补录产生了重复。
+    - id: B
+      name: 并发处理同一债券行情
+      condition: "多个 MQ 消费线程同时处理同一 bondCode 的行情消息"
+      source_logic: |
+        OriginalQuotationDataListener.receiveMessage 或 receiveMarketMessage 从 MQ 消费行情消息调用 updateOrderCounts。
+        @Transactional 保证单次事务，但两个线程同时 select 都返回 null、都 insert，
+        产生同券同日两条记录。后续任意线程 select 即返回多行报错。
+    - id: C
+      name: 历史补录或数据迁移产生重复
+      condition: "非并发，但历史上有补录/迁移写入重复记录"
+      source_logic: |
+        若报错时点无并发消费，但表中已存在多条，可能是历史补算脚本或数据迁移写入未做去重。
+  queries:
+  - id: 1
+    title: 按行情原始双键复核
+    purpose: 使用监听器的处理日期文本，不能以消息发生日代替。
+    readonly: true
+    precondition: 确认实例、授权模式和本次绑定值，缺参或无权限时停止。参考 SQL 不会自动执行。
+    sql: |
+      SELECT id, bond_code, update_time, total_order_qty, total_order_count
+      FROM front.auto_sample_bond_summary_quotes
+      WHERE bond_code = :bondCode AND update_time = :updateDate
+      ORDER BY id LIMIT 21
+    params_hint:
+      bondCode: 同次 masterEntity.securityId
+      updateDate: 处理进程本地日期 yyyyMMdd
+    interpretation:
+      returned_0: 核对模拟与正式环境、日期与历史清理。
+      returned_1: 当前一条不能排除事故时多行。
+      returned_many: 保留 ID 和时间，21 行表示可能截断。停止直接合并，核查重复投递与并发写入。
   pending:
-    - "核对债券代码、处理日期、Mapper 入参与汇总记录。"
+    - "从报错前同线程 INFO 日志提取 bondCode 和 updateDate（MQ 消费时的消息体或 updateOrderCounts 入参）"
+    - "按本次双键确认当前基数与历史变化"
+    - "核对报错时点是否有多个消费线程同时处理同一 bondCode（原因 B 并发）"
+    - "缺明细时停止在存在多行，正确累计值未知，不直接相加或清理"
   recovery:
-    - "按现有补算流程核对该债券当日只有一条符合查询条件的汇总记录，并用原始行情核对数量与笔数。"
+    - "原因 A/C（重复记录）：与快照和下游展示三方对账后再考虑修复。保留哪条须由责任人按原始行情明细确认，不能仅凭 TOTAL_ORDER_QTY 最大决定"
+    - "原因 B（并发）：为 updateOrderCounts 加分布式锁或数据库唯一约束（BOND_CODE + UPDATE_TIME 唯一），避免并发 insert"
+    - "验证：用隔离样例核对原始消息和累计结果，确认 select 返回单条、update 正常累加。任何测试都不自动回放写业务的消息"
 default:
-  root: "原始行情消息处理调用行情汇总时，按债券代码和处理日期查询本应返回单条的记录，实际返回多条。该次汇总在累加之前失败，监听器在此前已调用行情明细保存。"
+  root: "fiims-front 行情汇总 updateOrderCounts 调用 selectByBondCodeAndDate，按 bond_code + update_time 查询预期单条，实际返回多行。当前已确认的是查询返回多行（基数异常），正确累计值未知。并发写入和历史补录均待核实。"
   action:
-    - "按异常前后的原始行情消息确认债券代码和服务处理日期。按 Mapper 的 bond_code、update_time 条件只读核对汇总行，记录重复行的主键和业务值。"
-    - "核对上游投递、并发处理与历史补录记录，确认多行是怎样产生的。需要修复数据时，先核准汇总基准与恢复方式，并核对行情明细已落库的范围。"
+    - "【先跑 SQL ①】用报错时的 bondCode/updateDate 查 AUTO_SAMPLE_BOND_SUMMARY_QUOTES，确认当前基数和各行数量与笔数。"
+    - "【原因 B 并发】核对报错时点是否有多个 MQ 消费线程同时处理同一 bondCode；根治需加唯一约束或分布式锁。"
+    - "【原因 A/C 重复】用同一双键限定本次范围。与快照和下游展示三方对账后再考虑修复，不能仅凭 TOTAL_ORDER_QTY 最大决定保留哪条。缺明细时停止在存在多行，正确累计值未知。"
+    - "【验证】在隔离环境用脱敏的同券日样例核账，确认 select 返回单条、update 正常累加。"
+
+# A 类技术取证分支，历史样本统计不参与单次诊断。
+technical_cases:
+- id: A14
+  service: front
+  contains: AutoSampleBondSummaryQuotesServiceImpl.updateOrderCounts(
+  summary: 行情汇总单行查询返回多行。异常发生于查询阶段，不能据此确定哪些写入已经提交。
+  check: 对齐队列、投递标识和同次主记录，取得 securityId 及处理端本地 yyyyMMdd，核对模拟与正式实例。
+  decision: 按 bond_code 与 update_time 等值查询。多行时检查写入顺序、并发和重投；当前零或一行时调历史快照。不能任取首行或把汇总记录直接相加。
+  verify: 核验同键唯一、原消息提交及消费确认，检查重复累计后才可决定补偿。
+  source: fiims_front 46dfe7f525ba · OriginalQuotationDataListener.java:107–109,141–143 → AutoSampleBondSummaryQuotesServiceImpl.java:54 → AutoSampleBondSummaryQuotesMapper.xml:5–8
+  db: 仅在环境和原始双键均确认后执行只读等值查询。update_time 使用处理日期文本，不能替换为当前日期。
+  requires: TooManyResultsException

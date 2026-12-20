@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import MarkedText from './MarkedText.vue'
 import { message } from 'ant-design-vue'
 
 import type { ReadonlySql } from '@/types/contract'
@@ -27,7 +28,7 @@ async function copySql() {
     <p v-if="query.missing.length" class="query-missing">
       当前证据还不能绑定 {{ query.missing.map(name => `:${name}`).join('、') }}。
     </p>
-    <pre class="query-preview" tabindex="0" aria-label="只读查询 SQL">{{ query.sql }}</pre>
+    <pre class="query-preview" tabindex="0" aria-label="只读查询 SQL"><MarkedText :text="query.sql" sql /></pre>
   </div>
 </template>
 
@@ -56,9 +57,9 @@ async function copySql() {
   overflow: auto;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
-  color: #19314e;
-  background: #f4f7fb;
-  border: 1px solid #dce5ef;
+  color: var(--text-primary);
+  background: var(--code-bg);
+  border: 1px solid var(--border-soft);
   border-radius: 6px;
 }
 </style>

@@ -1,3 +1,12 @@
+# ceres_bis @ 2dfdafc92489
+# 报错：The Table <目标表> RDI Data Import Failed（rdiImport 捕获异常后记录的汇总错误）
+# 源码：RDIParseHandler.java:122-156（rdiImport，先 clearOldData 再分批 doImport）
+#   - 125: clearOldData（按 CREATE_TIME >= initDate 清理当日旧数据）
+#   - 136: doImport（分批 saveBatch 写入目标表）
+#   - 142-148: catch 异常后 monitorLog 记录"出错"，返回 false
+# clearOldData:179-196（iService.remove，标准利率互换 CREATE_TIME 是 BigDecimal 时间戳需特殊处理）
+# 目标表由 rdiType → RDIHandlerEnum 映射（如 BankContactInfoEntity→T_BANK_CONTACT_INFO）
+# 任务记录：T_INIT_TASK（TASK_ID=20，STEP_STATUS/TASK_STATUS/ERROR_MSG）
 id: rb_iquant_log_bis_rdi_table_import_failed
 title: BIS RDI 目标表导入失败
 extra_params:
@@ -6,12 +15,103 @@ extra_params:
     evidence_label: 目标表
 steps: []
 finding:
-  requires: ["target_table"]
+  requires: [target_table]
+  source_refs:
+    - "ceres_bis @ 2dfdafc92489 · RDIParseHandler.java:122-156（rdiImport，clearOldData + 分批 doImport）"
+    - "ceres_bis @ 2dfdafc92489 · RDIParseHandler.java:179-196（clearOldData，按 CREATE_TIME 清理）"
+    - "ceres_bis @ 2dfdafc92489 · RDIHandlerEnum.java（rdiType → Entity/目标表映射）"
+    - "表 T_INIT_TASK · 字段 ID/OP_DATE/CATEGORY_CODE/TASK_ID/STEP_ID/STEP_STATUS/TASK_STATUS/ERROR_MSG"
+  # 表级摘要不证明已进入写入环节。
+  cause_branches:
+    - id: E
+      name: 本地 ZIP 打开失败
+      condition: 同轮同线程有匹配的文件打开异常
+      entry_evidence: 按任务、步骤和路径关联 parserHandler 的首次异常，不能只按相邻时间认定
+      source_logic: RDIParseHandler.java:94 打开 ZIP，111 行记录并抛出异常。先核实是否进入写入阶段。
+    - id: A
+      name: 目标表不存在或字段不匹配
+      condition: "RDI 数据字段与目标表定义不一致（表缺失、字段缺失、类型不匹配）"
+      source_logic: |
+        doImport 调用 iService.saveBatch(storeList)，MyBatis-Plus 按 Entity @TableField 映射写入。
+        若目标表不存在、Entity 字段在表中缺失、或数据类型不匹配（如字符串写入数值列），
+        saveBatch 抛 SQLException，被 rdiImport 第 142 行 catch，记录"出错"。
+      entry_evidence: "查前序日志的 Caused by（SQLException / BadSqlGrammarException / DataIntegrityViolationException）"
+    - id: B
+      name: 非空约束或唯一约束冲突
+      condition: "RDI 数据含空值写入 NOT NULL 列，或重复数据违反唯一约束"
+      source_logic: |
+        saveBatch 写入时，若某条记录的必填字段为空（NOT NULL 约束），
+        或与已有数据主键/唯一键冲突，抛 ConstraintViolationException。
+        clearOldData 按 CREATE_TIME 清理，若 CREATE_TIME 字段值不在清理范围，
+        旧数据残留导致主键冲突。
+      entry_evidence: "Caused by 含 'null value' / 'unique constraint' / 'duplicate key'"
+    - id: C
+      name: clearOldData 失败导致后续写入冲突
+      condition: "清理旧数据失败（CREATE_TIME 字段类型异常或清理条件不匹配）"
+      source_logic: |
+        clearOldData 第 188-192 行：标准利率互换（RDI_STANDARD_IRS_INFO）的 CREATE_TIME 是
+        BigDecimal 时间戳，用 ge("CREATE_TIME", 毫秒值)；其他表用 Date。
+        若类型判断错误或 CREATE_TIME 字段实际类型与代码假设不符，清理失败返回 false，
+        但 rdiImport 不检查返回值继续 doImport，旧数据残留导致冲突。
+      entry_evidence: "前序日志有 '清理RDI数据出错'（clearOldData catch 的 log.error）"
+    - id: D
+      name: RDI 数据解析结果为空或格式异常
+      condition: "XML 解析出的 entities 为空或含非法值"
+      source_logic: |
+        rdiImport 入参 entities 来自 RDIParseHandler.parserHandler 的 SAX 解析。
+        若 XML 格式异常、编码错误（GBK）、或解析出的字段值为非法值，
+        doImport 时可能抛异常。注意 entities 为空时 while 循环不执行，返回 true（非失败）。
+      entry_evidence: "前序日志有 SAXParseException 或 parserHandler 相关异常"
+  queries:
+  - id: 1
+    title: 按四键核对导入步骤
+    purpose: 检查当前任务状态和最近更新时间，回查原始操作日志区分不同尝试。
+    readonly: true
+    precondition: 确认实例、授权模式和本次绑定值，缺参或无权限时停止。参考 SQL 不会自动执行。
+    sql: |
+      SELECT id, op_date, category_code, task_id, step_id, task_status, step_status,
+             error_msg, last_updated_time
+      FROM bond.t_init_task
+      WHERE op_date = :day AND category_code = :category
+        AND task_id = :task AND step_id = :step
+      ORDER BY last_updated_time DESC NULLS LAST, id LIMIT 2
+    params_hint:
+      day: 同轮 opDate 文本
+      category: 同轮 categoryCode，保留前导零
+      task: 任务号，数值
+      step: 步骤号，数值
+    interpretation:
+      returned_0: 核对实例、归档和四键。零行不能证明任务未执行。
+      returned_1: 检查更新时间和结果，最新记录可能覆盖历史尝试。
+      returned_many: 检查实际模式和唯一约束，暂停自动判因。
   pending:
-    - "确认失败步骤、对应业务日任务及是否存在部分写入。"
+    - "人工核对目标表业务键清单，先验证表映射、时间单位及有界业务日窗口。零行不能证明可以补跑，有记录不能证明清理失败。"
+    - "从同线程向前日志提取 initDate（enter rdi import run,date=）和 Caused by 异常链（区分原因 A/B/C/D）"
+    - "按已核准的表映射核对字段定义"
+    - "按四键核查 T_INIT_TASK 的步骤结果与更新时间"
   recovery:
-    - "从原任务入口恢复该步骤后，核对步骤和父任务状态及目标表数据。"
+    - "原因 A（表/字段不匹配）：比对实际表结构与 Entity 映射；核对 RDIHandlerEnum 的 rdiType→Entity 映射。是否回退由责任人决定"
+    - "原因 B（约束冲突）：修正 RDI 数据空值或重复值。是否补跑须先核对幂等条件，不能在未确认前重触发"
+    - "原因 C（clearOldData 失败）：目标表当日可能有部分写入残留，是否清理须由责任人核对 CREATE_TIME 类型、清理范围与回退方案后决定"
+    - "原因 D（解析异常）：核对 RDI XML 文件格式和编码（GBK），修正解析器"
+    - "复测须同时验证：文件解析成功、导入步骤状态、目标表数据日期与下游读取结果。任务状态变绿不能单独证明恢复"
 default:
-  root: "BIS 记录目标表 {target_table} 的 RDI 导入失败。"
+  root: "BIS 记录目标表 {target_table} 的 RDI 导入失败。先关联本轮首个异常，区分文件打开、解析和写入阶段。"
   action:
-    - "按同一导入线程和任务日期查前序异常，核对具体是打开文件、解析还是写入步骤失败。"
+    - "【查异常链】从同线程向前日志提取 Caused by（SQLException/ConstraintViolationException/SAXParseException），区分原因 A/B/C/D。"
+    - "【核对结构】按授权数据字典 确认 {target_table} 结构和字段（原因 A）。"
+    - "【参考 SQL】按同轮四键查 T_INIT_TASK，定位失败步骤和 ERROR_MSG。"
+    - "【待人工核实】核对目标表当日是否有部分写入残留（原因 C）。有行不能直接清表，零行也不能证明可安全补跑。"
+    - "【仍需责任人确认】修复后是否补跑，须核对同批处理范围、目标表当日已有写入、幂等条件与回退方案。在责任人确认前不要直接补跑"
+
+# A 类技术取证分支，历史样本统计不参与单次诊断。
+technical_cases:
+- id: A20
+  service: bis
+  contains: RDI Data Import Failed.
+  summary: monitorLog 打印了表级失败摘要。此日志不能证明 SQL 执行失败。
+  check: 找同线程、同轮任务中最早的明确异常，核对表映射、文件名、步骤和结果更新。
+  decision: 若有同轮 ZIP 异常，先核查文件交付；只有明确的数据库异常才转查 SQLSTATE、事务和目标表。
+  verify: 核验最后一次步骤落库结果及目标记录完整性，未确认是否部分提交前不补跑。
+  source: ceres_bis 2dfdafc92489 · BaseInitUtils.java:471–475 根据日志类型输出失败摘要
+  db: 先查 t_init_task 四键；目标表须从已审核映射中选择，不能把日志里的表名直接拼入 SQL。

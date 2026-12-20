@@ -1,12 +1,35 @@
+# iQuant 技术报错 runbook：bis 请求缺参，字段名待核实
+# 这是 bis_missing_request_parameter 的兜底：日志未包含完整异常正文，无法提取参数名
 id: rb_iquant_log_bis_missing_request_parameter_unresolved
 title: bis 请求缺参，字段名待核实
 steps: []
 finding:
+  source_refs:
+    - "关联：rb_iquant_log_bis_missing_request_parameter（已确认参数名时的精准版）"
+    - "ceres_bis @ 2dfdafc92489 · GlobalExceptionHandler / UserInfoController"
+  impact: "当前请求因缺参失败。需补充完整异常正文才能精准定位参数名。"
+  cause_branches:
+    - id: A
+      name: 日志被截断，缺少异常正文
+      condition: "ERROR 首行后未跟完整 MissingServletRequestParameterException 正文"
+      source_logic: "日志只打印了外层异常，Caused by 的完整正文未记录或被截断"
+      entry_evidence: "日志无 'Required request parameter' 字样"
+    - id: B
+      name: 异常被包装，类型未识别
+      condition: "异常被外层包装，未暴露原始缺参异常"
+      source_logic: "GlobalExceptionHandler 包装异常后，原始 MissingServletRequestParameterException 在 Caused by 链中"
+      entry_evidence: "外层异常非缺参类型，需查 Caused by 链"
   pending:
-    - "取得同一次请求的完整异常正文，核对缺失的参数名。"
+    - "第一步：以日志中的请求路径、报错时间和链路标识定位原始请求"
+    - "第二步：补充包含 'Required request parameter' 的完整异常全文（查完整日志或归档）"
+    - "第三步：确认参数名后，转用 rb_iquant_log_bis_missing_request_parameter 的精准排查"
   recovery:
-    - "确认参数名并修正请求后，从原业务入口复测业务响应及参数解析。"
+    - "取得完整异常正文确认参数名后，按 rb_iquant_log_bis_missing_request_parameter 的处置步骤修复"
+    - "验证：确认参数名并修正请求后，从原业务入口复测业务响应及参数解析"
 default:
-  root: "bis 请求缺少必填参数，当前证据还无法确认具体参数名。"
+  root: "bis 请求缺少必填参数，当前证据还无法确认具体参数名。需补充完整异常正文。直接原因：① 日志被截断；② 异常被包装。"
   action:
-    - "以日志中的请求路径、报错时间和链路标识定位原始请求，补充包含 Required request parameter 的异常全文。"
+    - "【第一步·定位】以请求路径、报错时间和链路标识定位原始请求。"
+    - "【第二步·补证】查完整日志或归档，补充包含 'Required request parameter' 的异常全文。"
+    - "【第三步·转精准】确认参数名后，转用 rb_iquant_log_bis_missing_request_parameter 的排查步骤。"
+    - "【验证】修正请求后从原业务入口复测。"

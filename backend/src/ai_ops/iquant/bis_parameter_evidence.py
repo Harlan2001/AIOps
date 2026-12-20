@@ -121,6 +121,8 @@ def _with_native(native, status, detail, *, conflicting=False):
         {"label": "BIS 入站 instId", **unknown},
     ]
     finding = _localize(unknown, unknown, native or unknown, unknown, conflicting_ids=conflicting)
+    if conflicting:
+        finding["conflict"] = True
     if native:
         return {"status": "ok", "caller": "fiims-risk", "evidence": evidence,
                 "detail": finding["detail"] + " " + detail, "finding": finding}
@@ -217,6 +219,8 @@ def inspect(path, case):
     ]
     finding = _localize(original, argument, outbound_value, inbound_value,
                         conflicting_ids=max(len(result_ids), len(order_ids), len(trade_ids)) > 1)
+    if max(len(result_ids), len(order_ids), len(trade_ids)) > 1:
+        finding["conflict"] = True
     return {"status": "ok" if any(row["state"] != "unknown" for row in evidence) else "not_run",
             "detail": finding["detail"], "finding": finding, "call_id": call_id, "record": record,
             "caller": "fiims-risk" if outbound or native else None, "evidence": evidence,

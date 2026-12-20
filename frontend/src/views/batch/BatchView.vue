@@ -9,13 +9,16 @@ import ResponsiveDrawer from '@/components/ResponsiveDrawer.vue'
 import ResultCard from '@/components/ResultCard.vue'
 import StateBlock from '@/components/StateBlock.vue'
 import StatusTag from '@/components/StatusTag.vue'
-import { DIAGNOSE_SOURCES } from '@/constants/sources'
+import { diagnoseSourcesForPlatform } from '@/constants/sources'
+import { usePlatformStore } from '@/stores/platform'
 import { classifyBatchItem, type BatchStatus } from '@/utils/batchStatus'
 import { formatConfidence } from '@/utils/diagnosis'
 import { diagnosisClassLabel } from '@/utils/label'
 import type { BatchItem, DiagnosisResult } from '@/types/contract'
 
-const source = ref(DIAGNOSE_SOURCES[0].id)
+const platform = usePlatformStore()
+const recordSources = computed(() => diagnoseSourcesForPlatform(platform.platform))
+const source = ref(recordSources.value[0]?.id ?? '')
 const date = ref('')
 const dateError = ref('')
 const loading = ref(false)
@@ -102,6 +105,7 @@ function toggleStatus(status: BatchStatus) {
 }
 
 async function run() {
+  if (!source.value) return
   dateError.value = date.value ? '' : '请选择要回放的业务日期'
   if (dateError.value) return
 
@@ -148,7 +152,7 @@ function clearResults() {
   <div class="page-shell">
     <PageHeader
       title="批量回放"
-      description="按来源和业务日期重新执行规则诊断，集中比较正常、降级与失败结果，并逐条查看完整诊断报告。"
+      :description="`当前监控 ${platform.current.name} 平台。按错误来源和业务日期重新执行规则诊断，集中比较正常、降级与失败结果，并逐条查看完整诊断报告。`"
     >
       <template #extra>
         <a-button v-if="rows.length" @click="clearResults"><ClearOutlined /> 清空结果</a-button>
@@ -156,10 +160,10 @@ function clearResults() {
     </PageHeader>
 
     <a-card class="replay-form-card">
-      <a-form layout="vertical" @submit.prevent="run">
+      <a-form v-if="recordSources.length" layout="vertical" @submit.prevent="run">
         <div class="replay-form">
           <a-form-item label="错误来源" required>
-            <a-select v-model:value="source" :options="DIAGNOSE_SOURCES.map((item) => ({ value: item.id, label: `${item.label}（${item.id}）` }))" />
+            <a-select v-model:value="source" :options="recordSources.map((item) => ({ value: item.id, label: `${item.label}（${item.id}）` }))" />
           </a-form-item>
           <a-form-item label="业务日期" required :validate-status="dateError ? 'error' : ''" :help="dateError">
             <a-date-picker
@@ -178,7 +182,14 @@ function clearResults() {
           </a-form-item>
         </div>
       </a-form>
-      <p class="replay-hint">单次同步请求可能耗时数分钟，请保持页面打开。页面不会显示虚构的进度百分比；服务未提供后台取消能力。</p>
+      <a-alert
+        v-else
+        type="info"
+        show-icon
+        message="当前平台暂不支持历史错误表回放"
+        description="后端批量回放目前仅支持 Dimple 的 7 张历史错误表；iQuant 平台可先在“诊断会话”粘贴报错日志，后续接入 iQuant 历史来源后会自动开放。"
+      />
+      <p v-if="recordSources.length" class="replay-hint">单次同步请求可能耗时数分钟，请保持页面打开。页面不会显示虚构的进度百分比；服务未提供后台取消能力。</p>
     </a-card>
 
     <a-alert
@@ -203,7 +214,7 @@ function clearResults() {
       class="result-alert"
     />
 
-    <a-card class="results-card">
+    <a-card v-if="recordSources.length || rows.length || loading || errorMsg" class="results-card">
       <template #title>回放结果</template>
       <template v-if="rows.length" #extra><span class="result-total">共 {{ rows.length }} 条</span></template>
 
@@ -367,7 +378,7 @@ function clearResults() {
 .summary-item:hover,
 .summary-item[aria-pressed='true'] {
   background: var(--brand-soft);
-  border-color: #a9c9ed;
+  border-color: var(--brand-border);
 }
 
 .summary-item > span {

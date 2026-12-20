@@ -1,15 +1,64 @@
-# 源码：ceres_bond dev-2.0.0 @ c1c51c9d69ae。
-# bond-service/src/main/java/com/kingstar/ceres/bond/exception/BusinessException.java:20 以 errorMsg 构造异常并另存 errorCode。
-# bond-service/src/main/java/com/kingstar/ceres/bond/config/GlobalExceptionHandler.java:22-30 记录异常并返回该实例的错误码和消息。
-# ceres_mds dev-2.0.0 @ 855f661b60f1 / BondMarketDealController.java:58 校验债券代码。
+# 源码：ceres_bond dev-2.0.0 @ c1c51c9d69ae / ceres_mds dev-2.0.0 @ 855f661b60f1
+# BusinessException 在多个模块有定义（mds.config / ctmmstrategy.exception / swap.exception / ks.file.common），
+# 均继承 GlobalException 或 RuntimeException，构造时 errorMsg 与 errorCode 分离。
+# ceres_bond GlobalExceptionHandler.java:22-30 记录异常并返回错误码和消息。
+# ceres_mds BondMarketDealController.java:58 —— 业务校验示例：债券代码为空时抛 BusinessException("债券代码不能为空")
+# mds 抛出点：BondMarketDealController.java:58/98/118/138（查询要素校验）、:52（债券代码和交易日期不能为空）
 # 本次现场样本未核验该规则对应事件。
 id: rb_iquant_log_business_exception
 title: BusinessException 异常排查
 steps: []
+finding:
+  source_refs:
+    - "ceres_bond @ c1c51c9d69ae · BusinessException.java:20（errorMsg 构造，errorCode 另存）"
+    - "ceres_bond @ c1c51c9d69ae · GlobalExceptionHandler.java:22-30（记录异常并返回错误码和消息）"
+    - "ceres_mds @ 855f661b60f1 · BondMarketDealController.java:58（债券代码不能为空校验）"
+    - "ceres_mds @ 855f661b60f1 · BondMarketDealController.java:52/98/118/138（查询要素校验抛出点）"
+  impact: "BusinessException 是各模块的业务校验异常。mds 抛出时返回 CommonCode.RESPONSE_FAILED，调用方（如 front 行情查询）拿到失败响应。通常不阻断交易，但该次查询/操作失败。影响范围按报错接口确定。"
+  # BusinessException 本身是异常封装，根因按抛出场景分
+  cause_branches:
+    - id: A
+      name: 入参校验未通过（参数为空或不合法）
+      condition: "errorMsg 含'不能为空''查询要素错误'等校验文本"
+      source_logic: |
+        BondMarketDealController.java:58：securityIds 为空或 size=0 时抛 BusinessException("债券代码不能为空")。
+        :52：债券代码和交易日期为空时抛 BusinessException(100003, "债券代码和交易日期不能为空")。
+        :98/118/138：查询要素错误。
+        判定：看 errorMsg 是否为固定校验文本。
+      entry_evidence: "errorMsg 含'不能为空''查询要素错误''request level'等校验文本"
+    - id: B
+      name: 业务条件未满足（数据不存在或状态不符）
+      condition: "errorMsg 含具体业务对象（债券代码/交易编号）的不存在或状态不符"
+      source_logic: |
+        各模块在业务逻辑中校验数据存在性和状态，不满足时抛 BusinessException。
+        如债券不存在、交易状态不允许操作、权限不足等。
+        判定：看 errorMsg 是否含具体业务对象标识。
+      entry_evidence: "errorMsg 含'不存在''状态''权限''不允许'等"
+    - id: C
+      name: 下游调用失败被包装
+      condition: "BusinessException 由下游 Feign/HTTP 调用失败包装而来"
+      source_logic: |
+        调用下游服务失败时，catch 异常后 throw new BusinessException(下游错误消息)。
+        GlobalExceptionHandler 统一捕获返回错误码。
+        判定：看堆栈是否有 Feign/HTTP 调用，errorMsg 是否为下游返回消息。
+      entry_evidence: "堆栈含 FeignClient / HttpClient / downstream 调用；errorMsg 为下游返回文本"
+  # BusinessException 主要靠日志消息判因；查库用于确认业务对象是否存在
+  queries: []
+  pending:
+    - "第一步：从 ERROR 日志提取 BusinessException 的 errorMsg 和完整类名（区分哪个模块的 BusinessException）"
+    - "第二步：按 errorMsg 判因——校验文本→原因 A；具体业务对象不存在→原因 B；下游消息→原因 C"
+    - "第三步：原因 A 查调用方传值；原因 B 按业务对象查对应表；原因 C 关联下游调用日志"
+  recovery:
+    - "原因 A（入参校验）：修调用方——补齐缺失参数（债券代码/交易日期），在调用前校验非空"
+    - "原因 B（业务条件）：按 errorMsg 中的业务对象核对数据存在性和状态，修正后重试"
+    - "原因 C（下游失败）：关联下游同次调用日志，按下游报错处理；已受理的需先对账确认状态"
+    - "验证：修正后按原业务入口重试，确认返回成功响应"
 default:
-  root: "BusinessException 记录的是业务操作未成功的消息。需要按实际模块的异常构造和调用链，区分输入校验与下游拒绝、超时等情况。"
+  root: "BusinessException 是各模块的业务校验异常封装（errorMsg 与 errorCode 分离）。根因按抛出场景分三种：① 入参校验未通过（参数为空/不合法）；② 业务条件未满足（数据不存在/状态不符）；③ 下游调用失败被包装。"
   action:
-    - "按完整异常类名、消息和业务入口查抛出点。确认为入参校验时，核对原请求对应字段并按业务规则修正。"
-    - "mds 查询债券成交报‘债券代码不能为空’时，核对原请求的债券代码字段及上游参数传递。补齐正确的债券代码后重新查询，并确认返回对应债券的结果。"
-    - "若涉及下单、撤单或下游超时，先按业务单号查受理状态和下游结果。已受理或状态未知时，先完成对账和状态确认。"
-    - "使用既有业务查询确认实际结果。仅在业务状态允许补做时，通过原业务入口处理并核对最终状态。"
+    - "【第一步·提取消息】从 ERROR 日志提取 BusinessException 的 errorMsg 和完整类名（mds/ctmmstrategy/swap 等模块各自定义）。"
+    - "【第二步·判因】errorMsg 含'不能为空/查询要素错误'→原因 A；含具体业务对象'不存在/状态不符'→原因 B；堆栈含下游调用→原因 C。"
+    - "【原因 A·入参校验】查调用方传值，补齐缺失参数（如债券代码 securityIds），调用前校验非空。"
+    - "【原因 B·业务条件】按 errorMsg 中的业务对象查对应表确认存在性和状态，修正后重试。"
+    - "【原因 C·下游失败】关联下游同次调用日志，按下游报错处理；已受理的先对账确认状态。"
+    - "【验证】修正后按原业务入口重试，确认返回成功响应。"

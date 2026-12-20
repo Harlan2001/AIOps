@@ -1,8 +1,11 @@
+import type { PlatformId } from '@/constants/platforms'
 import { http } from './client'
 import type { AxiosRequestConfig } from 'axios'
 import type { BatchResponse, DiagnosisResult, InvestigationWorkflowResult } from '@/types/contract'
 
 export interface DiagnosePayload {
+  platform?: PlatformId
+  auto_fallback?: boolean
   text?: string
   text_source?: 'iquant_log'
   ldate?: string

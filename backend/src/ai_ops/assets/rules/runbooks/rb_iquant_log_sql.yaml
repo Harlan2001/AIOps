@@ -1,10 +1,60 @@
 # iQuant 技术报错 runbook：数据库SQL执行异常
+# A2 #35：标准 SQL 异常在手输入口未命中。通用模板默认事务回滚，缺少具体语句、约束和提交范围。
+# 需抽取 SQLState、首个数据库错误、Mapper 及脱敏绑定类型，先核对事务与持久化结果，再定复测范围。
 id: rb_iquant_log_sql
 title: 数据库SQL执行异常
 steps: []
+finding:
+  source_refs:
+    - "PostgreSQL JDBC 驱动 · org.postgresql.util.PSQLException 携带 SQLState（42xxx 语法类、23xxx 约束类、22xxx 数据类），getMessage 返回服务端 ERROR 正文"
+    - "Spring · org.springframework.jdbc.BadSqlGrammarException 包装语法/字段映射错误，getSql 可取出出错 SQL 片段"
+    - "MyBatis · org.mybatis.spring.MyBatisSystemException 包装持久化异常，含 Mapper 全限定方法名"
+    - "MyBatis-Plus · com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper / QueryWrapper 构造 SQL，字段名取自 Entity @TableField 注解"
+    - "业务代码常见触发点：Mapper.xml 手写 SQL 语法错、Entity @TableField 列名与表定义不一致、批量 insert 字段顺序错位、动态 SQL 条件拼接遗漏引号"
+  impact: "当前请求/任务中断。通用模板默认事务回滚，但实际事务是否回滚需核对具体语句、约束和提交范围——不能默认全部回滚。不损坏已落库数据，但批量任务可能跳过受影响记录。"
+  cause_branches:
+    - id: A
+      name: SQL 语法或字段映射错误
+      condition: "异常类型为 BadSqlGrammarException 或消息含 syntax error / column not found / relation does not exist"
+      source_logic: |
+        Mapper.xml 手写 SQL 的语法错（缺引号、关键字拼错、逗号遗漏），
+        或 Entity @TableField 注解的列名与表实际列名不一致，
+        或 MyBatis-Plus QueryWrapper.eq 传入了不存在的列名。
+        PostgreSQL 在解析阶段返回 ERROR，SQLState 42xxx，JDBC 包装为 BadSqlGrammarException。
+        getSql() 可取出出错 SQL 片段，对照表结构即可定位。
+      entry_evidence: "异常类型为 BadSqlGrammarException 或消息含 'syntax error' / 'column' / 'relation'"
+    - id: B
+      name: 数据约束冲突
+      condition: "异常消息含 constraint / unique / foreign key / not null / duplicate key"
+      source_logic: |
+        写入数据违反非空、唯一、外键约束。PostgreSQL 在执行阶段返回 ERROR，SQLState 23xxx。
+        PSQLException 消息含具体约束名和表名（如 'duplicate key value violates unique constraint "uk_order_no"'）。
+        详见对应专项 runbook（db_not_null_constraint 等）。
+      entry_evidence: "异常消息含 'constraint' / 'duplicate' / 'null value' / SQLState 23xxx"
+    - id: C
+      name: 类型不匹配
+      condition: "异常消息含 type mismatch / invalid input syntax / ERROR: column is of type"
+      source_logic: |
+        参数类型与列类型不匹配（如字符串写入数值列、日期格式错误、枚举值不在范围）。
+        PostgreSQL 返回 'invalid input syntax for type xxx'，SQLState 22xxx。
+        MyBatis 参数类型由 ParameterHandler 绑定，#{} 占位符的 jdbcType 与列类型不一致时触发。
+      entry_evidence: "异常消息含 'type mismatch' / 'invalid input syntax for type' / SQLState 22xxx"
+  pending:
+    - "第一步：抽取 SQLState、首个数据库错误、Mapper 及脱敏绑定类型"
+    - "第二步：从异常消息提取出错 SQL 和具体错误（语法/约束/类型）"
+    - "第三步：定位对应的 Mapper.xml 和 Entity，核对 SQL 与表结构"
+    - "第四步：先核对事务与持久化结果，再定复测范围——不能默认全部回滚"
+  recovery:
+    - "原因 A：修正 Mapper.xml SQL 语法或字段映射，与表结构对齐"
+    - "原因 B：见专项 runbook（db_not_null_constraint 等），修正数据或约束"
+    - "原因 C：核对参数类型与列类型，做类型转换或修正传值"
+    - "验证：修正后用原操作复测，确认事务正常提交。先核对事务与持久化结果，再定复测范围"
 default:
-  root: "数据库SQL执行异常：{exception}（业务日期 {trade_date}，线程 {thread}），SQL 语法/映射错误或数据约束冲突。"
+  root: "数据库SQL执行异常：{exception}。直接原因：① SQL 语法或字段映射错误；② 数据约束冲突；③ 类型不匹配。需抽取 SQLState、首个数据库错误、Mapper 及脱敏绑定类型，先核对事务与持久化结果，再定复测范围——不能默认全部回滚。"
   action:
-    - "根据异常消息定位出错 SQL 与 Mapper，核对语法与字段映射"
-    - "检查是否违反非空、唯一、外键等约束"
-    - "修正后补充对应测试，确认表结构变更与代码是否同步"
+    - "【第一步·定位】抽取 SQLState、首个数据库错误、Mapper 及脱敏绑定类型，从异常消息提取出错 SQL 和具体错误类型。"
+    - "【第二步·判因】syntax error→原因 A；constraint/duplicate/null→原因 B；type mismatch→原因 C。"
+    - "【原因 A】修正 Mapper.xml SQL 和字段映射。"
+    - "【原因 B】见专项 runbook，修正数据或约束。"
+    - "【原因 C】核对参数类型与列类型。"
+    - "【验证】原操作复测，确认事务正常提交。先核对事务与持久化结果，再定复测范围。"

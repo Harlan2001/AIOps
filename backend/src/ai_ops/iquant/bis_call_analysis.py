@@ -2,6 +2,7 @@
 import json
 import re
 from datetime import datetime
+from itertools import chain
 from urllib.parse import parse_qs, urlsplit
 
 from yaml import YAMLError
@@ -25,12 +26,16 @@ def _timestamp(row):
     return datetime.strptime(row["time"], "%Y-%m-%d %H:%M:%S.%f %z")
 
 
-def _matching_lines(config, name, incident):
+def _matching_lines(config, name, incident, submitted=""):
     rows = []
     files = []
     seen = set()
-    for source, content, offset in log_sources(config, f"{name}_archive_file", f"{name}_live_file"):
-        files.append(source)
+    sources = log_sources(config, f"{name}_archive_file", f"{name}_live_file")
+    if submitted:
+        sources = chain(sources, [("提交文本", submitted, 0)])
+    for source, content, offset in sources:
+        if source != "提交文本":
+            files.append(source)
         local_seen = set()
         for row in HEADER.finditer(content):
             text = row[0].rstrip()
@@ -141,6 +146,9 @@ def _summarize_risk_response(res):
                 "order_id": order_id if isinstance(order_id, str) and BUSINESS_ID.fullmatch(order_id) else "",
                 "trade_id": trade_id if isinstance(trade_id, str) and BUSINESS_ID.fullmatch(trade_id) else "",
             }
+            portfolio = row.get("portfolioName")
+            if isinstance(portfolio, str) and portfolio.strip() and len(portfolio) <= 100:
+                candidates[result_id]["portfolio"] = portfolio.strip()
     return {"count": len(rows), "omitted": sum("tradePart" not in row for row in rows)}, list(candidates.values())
 
 
@@ -164,7 +172,7 @@ def _retest_query(paging, source):
     return {"page": page, "page_size": size, "filters": filters, "source": source}
 
 
-def analyze(incident, confirmed_source):
+def analyze(incident, confirmed_source, submitted=""):
     """基于同一链路确认业务入口，保持出站请求和历史字段值待查证。"""
     if not incident or incident["path"] != BIS_PATH or not incident["trace"]:
         return None
@@ -176,8 +184,8 @@ def analyze(incident, confirmed_source):
         config = load_config("iquant_log")
     except (OSError, ValueError, YAMLError):
         config = {}
-    risk_rows, risk_file = _matching_lines(config, "risk", incident)
-    gateway_rows, gateway_file = _matching_lines(config, "gateway", incident)
+    risk_rows, risk_file = _matching_lines(config, "risk", incident, submitted)
+    gateway_rows, gateway_file = _matching_lines(config, "gateway", incident, submitted)
     gateway = _gateway_request(gateway_rows, incident)
     risk = _risk_request(risk_rows, incident)
 
@@ -251,6 +259,7 @@ def analyze(incident, confirmed_source):
         "calls": calls, "timeline": sorted(timeline, key=_timestamp),
         "findings": findings, "candidates": candidates, "risk_response": summary,
         "native_outbound": outbound, "retest_query": retest_query, "risk_response_source": risk_response_source,
+        "submitted_risk_pair": bool(risk and any(ref.startswith("提交文本:") for ref in (start_ref, end_ref))),
         "risk_archive": risk_file, "gateway_archive": gateway_file,
         "actions": [
             {"title": "先锁定历史记录", "detail": "运行只读取证，提取本次历史回包的 resultId。"

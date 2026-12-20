@@ -10,11 +10,20 @@
 - 外挂目录不存在时行为与纯包内基线完全一致。
 """
 import os
+import re
 from importlib.resources import files
 
 import yaml
 
 _PKG_FILES = files("ai_ops.assets.rules")
+
+# runbook queries 里的 SQL 必须严格只读：仅允许 SELECT，禁止任何写操作或子句注入。
+_READONLY_SQL_RE = re.compile(r"^\s*SELECT\b", re.IGNORECASE)
+_WRITE_SQL_RE = re.compile(
+    r"\b(insert|update|delete|merge|create|drop|alter|truncate|grant|revoke|lock|comment)\b",
+    re.IGNORECASE,
+)
+_INJECTION_RE = re.compile(r";|--|/\*", re.IGNORECASE)
 
 
 def external_dir():
@@ -105,4 +114,18 @@ def load_runbook(name):
     data = _ext_yaml(rel)
     if data is None:
         data = _pkg_yaml(rel)
+    _assert_queries_readonly(name, data)
     return data
+
+
+def _assert_queries_readonly(name, data):
+    """校验 runbook finding.queries 里的 SQL 严格只读，加载期即拦截写操作。"""
+    queries = ((data or {}).get("finding") or {}).get("queries") or []
+    for q in queries:
+        sql = q.get("sql", "")
+        if not sql:
+            continue
+        if not _READONLY_SQL_RE.match(sql):
+            raise ValueError(f"runbook {name} SQL {q.get('id')}: 必须以 SELECT 开头（仅允许只读查询）")
+        if _WRITE_SQL_RE.search(sql) or _INJECTION_RE.search(sql):
+            raise ValueError(f"runbook {name} SQL {q.get('id')}: 含写操作或注入字符，仅允许纯 SELECT")

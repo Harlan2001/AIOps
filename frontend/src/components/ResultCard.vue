@@ -134,8 +134,8 @@ async function copyConclusion() {
           <a-progress
             :percent="confidencePercent"
             :show-info="false"
-            stroke-color="#2a78d6"
-            trail-color="#e8eef6"
+            stroke-color="#4c8dff"
+            trail-color="#2a2a2e"
             :stroke-width="6"
           />
         </div>
@@ -330,8 +330,8 @@ async function copyConclusion() {
 
 .report-hero {
   padding: 22px;
-  background: linear-gradient(135deg, #f5f9ff 0%, #fbfdff 72%);
-  border: 1px solid #dce9f8;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-soft);
   border-radius: 12px;
 }
 
@@ -482,7 +482,7 @@ h2 {
 }
 
 .call-findings {
-  border-top: 1px solid #e8eef6;
+  border-top: 1px solid var(--border-soft);
   padding: 12px 0 0;
   list-style: none;
 }
@@ -520,8 +520,8 @@ h2 {
   margin: 16px 0 0;
   padding: 12px 14px;
   color: var(--text-secondary);
-  background: #fafbfd;
-  border-left: 3px solid #b8c8db;
+  background: var(--surface-subtle);
+  border-left: 3px solid var(--border-strong);
   line-height: 1.65;
 }
 

@@ -1,17 +1,59 @@
-# 源码：ceres_mds dev-2.0.0 @ 855f661b60f1。
-# mds-service/src/main/java/com/kingstar/ceres/mds/message/sender/IndicatorMessageSender.java:311-344 创建 producer 和处理回调。
-# :351-370 决定重试或最终失败，:391-402 从待发送集合移除失败对象，:405-414 检查 ACK 超时。
-# :373-385 仅为满足队列与 traceId 条件的成功事件打印 ACK 日志。本次现场样本未核验该规则对应事件。
+# 源码：ceres_mds dev-2.0.0 @ 855f661b60f1
+# IndicatorMessageSender.java:311-344（submitAsync，创建 producer + 异步 send + 回调）
+# :346-370（handleAsyncFailure，重试判定 attempt >= retryCount 则最终失败）
+# :372-385（completeAsyncSuccess，ACK 成功日志 mds.indicator.ack）
+# :387-402（completeAsyncFailure，最终失败日志 mds.indicator.send.finalError）
+# :405-418（expireTimedOutSends，ACK 超时判定 ackTimeoutMs）
 id: rb_iquant_log_mq_producer_fail
 title: mds 指标消息发送最终失败
 steps: []
 finding:
+  source_refs:
+    - "ceres_mds @ 855f661b60f1 · IndicatorMessageSender.java:311-344（submitAsync，producer 创建 + 异步 send）"
+    - "ceres_mds @ 855f661b60f1 · IndicatorMessageSender.java:346-370（handleAsyncFailure，重试与最终失败判定）"
+    - "ceres_mds @ 855f661b60f1 · IndicatorMessageSender.java:387-402（completeAsyncFailure，finalError 日志）"
+    - "ceres_mds @ 855f661b60f1 · IndicatorMessageSender.java:405-418（expireTimedOutSends，ACK 超时）"
+  impact: "指标消息最终发送失败后，该消息从 pendingSends 移除（第 391 行），不会自动补发。下游是否收到该条指标尚未确认，可能导致行情/指标数据缺口。是否补发须按消息键核对接收、重试与业务生效情况后决定，结果未知时禁止建议再次处理。"
+  cause_branches:
+    - id: A
+      name: producer 创建失败
+      condition: "kspMQFactory.getOrNewProducer 返回 null"
+      source_logic: |
+        第 314-316 行：producer == null 时抛 IllegalStateException("Could not create MQ producer for queue ...")。
+        进入 handleAsyncFailure，重试耗尽后 completeAsyncFailure 记录 finalError。
+        根因是 MQ 工厂配置错误或队列未注册。
+      entry_evidence: "异常链含 'Could not create MQ producer for queue'，日志 errorType=IllegalStateException"
+    - id: B
+      name: 发送回调 onError（broker 侧异常）
+      condition: "producer.send 的 KspMQCallback.onError 被触发"
+      source_logic: |
+        第 329-335 行：回调 onError 时 handleAsyncFailure，按 retryCount 重试。
+        重试耗尽后最终失败。根因是 MQ broker 不可达、队列不存在、或 broker 内部错误。
+      entry_evidence: "日志 errorType 为回调返回的异常类型，mds.indicator.retry 日志显示重试次数"
+    - id: C
+      name: ACK 超时
+      condition: "发送后超过 ackTimeoutMs 未收到回调"
+      source_logic: |
+        第 405-418 行：expireTimedOutSends 定时检查 pendingSends，
+        lastSubmitTime + ackTimeoutMs 仍未完成则抛 IllegalStateException("Timed out waiting for MQ acknowledgement")。
+        根因是 broker 响应慢或网络丢包。
+      entry_evidence: "异常链含 'Timed out waiting for MQ acknowledgement'，无 mds.indicator.ack 日志"
   pending:
-    - "确认失败消息键、目标队列、发送阶段和下游处理状态。"
+    - "第一步：从 finalError 日志提取 perfTraceId、queueName、messageKey(shardKey)、attempts、errorType"
+    - "第二步：按 errorType 区分原因——IllegalStateException(producer) = A；回调异常 = B；Timed out = C"
+    - "第三步：核对同 traceId 是否有 mds.indicator.ack 日志（成功）或 mds.indicator.retry 日志（重试过程）"
+    - "第四步：按消息键核对代理接收、消费和业务落库，确认该消息是否已生效。结果未知时禁止建议再次处理"
   recovery:
-    - "用下游数据或消费结果核对该消息。若队列和 traceId 满足日志条件，可辅助核对 mds.indicator.ack。"
+    - "原因 A（producer 创建失败）：核对 MQ 工厂配置（mqType、queueName），确认队列在 broker 上已创建；修正配置后重启 mds 服务"
+    - "原因 B（broker 异常）：检查 MQ broker 连通性和队列状态。恢复 broker 后按消息键核对是否已投递、已消费、已落库。只有未生效且具备幂等保护才评估补发，结果未知时禁止建议再次处理"
+    - "原因 C（ACK 超时）：检查 mds 到 broker 的网络延迟和带宽；适当调大 ackTimeoutMs 配置。超时仍可能已投递，补发前必须按消息键核对未生效且具备幂等保护"
+    - "验证：按同一 perfTraceId/messageKey 核对下游消费端收到并处理；确认 mds.indicator.ack 日志出现。验收唯一结果，避免重复处理"
 default:
-  root: "mds 记录指标消息最终发送失败。按异常区分 producer 未创建、发送异常、ACK 超时或重试调度失败。异步最终失败时，该发送对象已从待发送集合移除。"
+  root: "mds 指标消息发送最终失败。按异常区分三种原因：① producer 创建失败（配置/队列问题）；② 发送回调 onError（broker 侧异常）；③ ACK 超时（broker 响应慢/网络丢包）。最终失败后该消息从 pendingSends 移除，不会自动补发。是否补发须按消息键核对接收、重试与业务生效情况后决定，结果未知时禁止建议再次处理。"
   action:
-    - "从失败事件提取 queueName、messageKey、perfTraceId、attempts 和底层异常。producer 创建失败时核对工厂配置及队列，ACK 超时时用同一消息键对照 broker 和消费端状态。"
-    - "恢复连接或配置后，确认最终失败的消息是否已被下游处理。存在缺口时，先确认下游幂等和顺序要求，再按既有补发流程处理。"
+    - "【第一步·查日志】从 mds.indicator.send.finalError 日志提取 perfTraceId、queueName、messageKey、attempts、errorType。"
+    - "【第二步·判因】errorType=IllegalStateException(producer) → 原因 A；回调异常 → 原因 B；'Timed out' → 原因 C。查同 traceId 是否有 mds.indicator.retry（重试过程）和 mds.indicator.ack（成功）。"
+    - "【原因 A】核对 MQ 工厂配置（mqType/queueName），确认队列在 broker 已创建；修正后重启 mds。"
+    - "【原因 B】检查 MQ broker 连通性和队列状态；恢复 broker 后按消息键核对是否已投递、已消费、已落库。只有未生效且具备幂等保护才评估补发，结果未知时禁止建议再次处理。"
+    - "【原因 C】检查 mds 到 broker 网络延迟；调大 ackTimeoutMs。超时仍可能已投递，补发前必须按消息键核对未生效且具备幂等保护。"
+    - "【验证】按同一 perfTraceId/messageKey 核对下游消费端收到并处理；确认 mds.indicator.ack 日志出现。验收唯一结果。"

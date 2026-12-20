@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ReportEvidence from './ReportEvidence.vue'
+import MarkedText from './MarkedText.vue'
 import { computed } from 'vue'
 
 import DiagnosisCallChain from './DiagnosisCallChain.vue'
@@ -21,6 +23,7 @@ const props = withDefaults(defineProps<{
 })
 defineEmits<{ inspect: []; query: [string] }>()
 
+const analysis = computed(() => props.flow?.analysis ?? props.result.rule_res?.analysis)
 const ruleRes = computed(() => props.result.rule_res)
 const answer = computed(() => props.result.answer)
 const finding = computed(() => ruleRes.value?.finding)
@@ -46,7 +49,7 @@ const sqlErrors = computed(() => ruleRes.value?.sql_errors ?? [])
 
 // 根因
 const rootCause = computed(() =>
-  answer.value?.root || ruleRes.value?.verdict || '未识别到具体故障')
+  analysis.value?.conclusion || answer.value?.root || ruleRes.value?.verdict || '未识别到具体故障')
 const isFallback = computed(() =>
   !props.result.escalated && props.result.source?.includes('兜底'))
 const sourceLabel = computed(() => {
@@ -54,7 +57,9 @@ const sourceLabel = computed(() => {
   return isFallback.value ? '规则兜底' : '规则诊断'
 })
 
-const manualActions = computed(() => answer.value?.actions ?? [])
+const manualActions = computed(() => analysis.value
+  ? [...new Set([analysis.value.next_action, ...(props.result.escalated ? answer.value?.actions ?? [] : [])])]
+  : answer.value?.actions ?? [])
 const pendingItems = computed(() => props.flow ? [] : finding.value?.pending ?? [])
 const scope = computed(() => props.flow?.evidence.scope)
 const bis = computed(() => props.flow?.kind === 'bis' ? props.flow.evidence : undefined)
@@ -63,12 +68,17 @@ const priorityIds = computed(() => {
   const lookup = bis.value?.risk_lookup
   return lookup?.counts && lookup.counts.empty < lookup.counts.matched ? lookup.empty_result_ids ?? [] : []
 })
-const recoveryItems = computed(() => [...new Set([...(finding.value?.recovery ?? []), ...(core.value?.recovery ?? [])])])
+const recoveryItems = computed(() => [...new Set([...(finding.value?.recovery ?? []), ...(core.value?.recovery ?? []), ...(analysis.value?.recovery ?? [])])])
+
+// 判因分支与只读排查 SQL（runbook 人工排查固化）
+const causeBranches = computed(() => finding.value?.cause_branches ?? [])
+const readonlyQueries = computed(() => finding.value?.queries ?? [])
+const findingImpact = computed(() => finding.value?.impact ?? '')
 
 // 调用链
 const hasCallAnalysis = computed(() => Boolean(callAnalysis.value?.calls?.length))
 const timeline = computed(() => callTimeline(callAnalysis.value, props.flow))
-const processSection = computed(() => 1 + Number(props.showInput) + Number(hasCallAnalysis.value))
+
 
 // 折叠区
 const secondaryText = computed(() => {
@@ -91,24 +101,52 @@ function rowsOf(cols?: string[], rows?: unknown[][]) {
 
 <template>
   <article class="diag">
+    <section class="block">
+      <div class="root-box">
+        <div class="head">
+          <span class="head-type">{{ faultType }}</span>
+          <span v-for="m in faultMeta" :key="m.label" class="head-meta">
+            <span class="head-meta-label">{{ m.label }}</span>{{ m.value }}
+          </span>
+        </div>
+        <p class="root-text">{{ rootCause }}</p>
+        <p v-if="result.escalated && analysis && answer?.root">模型建议（待核实） · {{ answer.root }}</p>
+        <p v-if="scope">{{ scope.summary }}</p>
+        <p v-if="bis?.snapshot_diagnosis?.summary">{{ bis.snapshot_diagnosis.summary }}</p>
+        <p v-if="priorityIds.length">当前字段为空，优先核对 {{ priorityIds.join('、') }}。历史值仍需同次证据确认。</p>
+        <p v-if="bis?.snapshot_diagnosis?.first_candidate">
+          首查候选 <code>{{ bis.snapshot_diagnosis.first_candidate.result_id }}</code>。
+          {{ bis.snapshot_diagnosis.condition }}仍需同次调用证据确认。
+        </p>
+        <div class="root-meta">
+          {{ result.source || sourceLabel }}
+        </div>
+        <div v-if="finding?.source_refs?.length" class="root-src">
+          源码：{{ finding!.source_refs!.join('；') }}
+        </div>
+      </div>
+    </section>
+
+    <ReportEvidence v-if="analysis" section="summary" :analysis="analysis" :flow="flow" />
     <section v-if="showInput" class="block input-block">
-      <h2 class="block-title">1. 原始数据</h2>
-      <details class="raw-log" open>
+      <h2 class="block-title">原始数据</h2>
+      <details class="raw-log" :open="!analysis">
         <summary>
           <span>报错文本</span>
           <small v-if="result.ldate">业务日期 {{ formatBusinessDate(result.ldate) }}</small>
         </summary>
-        <pre class="raw" tabindex="0" aria-label="原始报错文本">{{ result.text || '暂无原始报错文本。' }}</pre>
+        <pre class="raw" tabindex="0" aria-label="原始报错文本"><MarkedText :text="result.text || '暂无原始报错文本。'" /></pre>
       </details>
     </section>
 
     <section v-if="hasCallAnalysis && callAnalysis" class="block">
-      <h2 class="block-title">{{ showInput ? 2 : 1 }}. 调用链</h2>
+      <h2 class="block-title">调用链</h2>
       <DiagnosisCallChain :analysis="callAnalysis" :timeline="timeline" />
     </section>
 
-    <section class="block">
-      <h2 class="block-title">{{ processSection }}. 平台执行与取证</h2>
+    <ReportEvidence v-if="analysis" section="path" :analysis="analysis" :flow="flow" />
+    <section class="block" data-part="steps">
+      <h2 class="block-title">排查过程与证据</h2>
       <p v-if="flowRunning === 'inspect'" role="status">正在关联日志和准备查询步骤…</p>
       <div v-if="flowError" class="degrade" role="alert">
         <p>{{ flowError }}</p>
@@ -179,34 +217,48 @@ function rowsOf(cols?: string[], rows?: unknown[][]) {
       </div>
     </section>
 
-    <section class="block">
-      <h2 class="block-title">{{ processSection + 1 }}. 范围与定位结论</h2>
-      <div class="root-box">
-        <div class="head">
-          <span class="head-type">{{ faultType }}</span>
-          <span v-for="m in faultMeta" :key="m.label" class="head-meta">
-            <span class="head-meta-label">{{ m.label }}</span>{{ m.value }}
-          </span>
+    <ReportEvidence v-if="analysis" :key="flow?.revision" section="scope" :analysis="analysis" :flow="flow" />
+
+    <section v-if="causeBranches.length || readonlyQueries.length" class="block" data-part="diagnosis">
+      <h2 class="block-title">判因分支与排查 SQL</h2>
+      <p v-if="findingImpact" class="finding-impact">影响：{{ findingImpact }}</p>
+      <div v-if="causeBranches.length" class="cause-branches">
+        <div v-for="b in causeBranches" :key="b.id" class="cause-branch">
+          <div class="cause-head">
+            <span class="cause-tag">{{ b.id }}</span>
+            <b>{{ b.name }}</b>
+          </div>
+          <p class="cause-cond">条件：{{ b.condition }}</p>
+          <pre v-if="b.source_logic" class="cause-logic">{{ b.source_logic }}</pre>
         </div>
-        <p class="root-text">{{ rootCause }}</p>
-        <p v-if="scope">{{ scope.summary }}</p>
-        <p v-if="bis?.snapshot_diagnosis?.summary">{{ bis.snapshot_diagnosis.summary }}</p>
-        <p v-if="priorityIds.length">当前字段为空，优先核对 {{ priorityIds.join('、') }}。历史值仍需同次证据确认。</p>
-        <p v-if="bis?.snapshot_diagnosis?.first_candidate">
-          首查候选 <code>{{ bis.snapshot_diagnosis.first_candidate.result_id }}</code>。
-          {{ bis.snapshot_diagnosis.condition }}仍需同次调用证据确认。
-        </p>
-        <div class="root-meta">
-          {{ result.source || sourceLabel }}
-        </div>
-        <div v-if="finding?.source_refs?.length" class="root-src">
-          源码：{{ finding!.source_refs!.join('；') }}
-        </div>
+      </div>
+      <div v-if="readonlyQueries.length" class="queries">
+        <details v-for="q in readonlyQueries" :key="q.id" class="query" open>
+          <summary>
+            <span class="q-tag">SQL {{ q.id }}</span>{{ q.title }}
+            <small v-if="q.readonly" class="readonly-badge">只读</small>
+          </summary>
+          <p v-if="q.precondition" class="q-precondition">前置条件：{{ q.precondition }}</p>
+          <p class="q-purpose">{{ q.purpose }}</p>
+          <pre class="q-sql">{{ q.sql }}</pre>
+          <div v-if="q.params_hint && Object.keys(q.params_hint).length" class="q-params">
+            <span class="q-params-title">参数来源：</span>
+            <span v-for="(hint, name) in q.params_hint" :key="name" class="q-param">
+              <code>{{ name }}</code> {{ hint }}
+            </span>
+          </div>
+          <div v-if="q.interpretation && Object.keys(q.interpretation).length" class="q-interp">
+            <span class="q-params-title">结果判读：</span>
+            <p v-for="(text, key) in q.interpretation" :key="key" class="q-interp-row">
+              <code>{{ key }}</code> → {{ text }}
+            </p>
+          </div>
+        </details>
       </div>
     </section>
 
-    <section v-if="manualActions.length || pendingItems.length || recoveryItems.length" class="block">
-      <h2 class="block-title">{{ processSection + 2 }}. 处置与恢复</h2>
+    <section v-if="manualActions.length || pendingItems.length || recoveryItems.length" class="block" data-part="recovery">
+      <h2 class="block-title">处置与恢复验证</h2>
       <ul v-if="manualActions.length">
         <li v-for="(action, index) in manualActions" :key="index">{{ action }}</li>
       </ul>
@@ -237,7 +289,7 @@ function rowsOf(cols?: string[], rows?: unknown[][]) {
 </template>
 
 <style scoped>
-.diag { font-size: 14px; line-height: 1.7; color: var(--text-primary); max-width: 100%; }
+.diag { overflow-wrap: anywhere; font-size: 15px; line-height: 1.8; color: var(--text-primary); max-width: 100%; }
 
 /* ── 头部 ── */
 .head {
@@ -245,7 +297,7 @@ function rowsOf(cols?: string[], rows?: unknown[][]) {
   gap: 4px 16px; margin-bottom: 6px;
 }
 .head-type {
-  font-size: 14px; font-weight: 650; color: var(--text-primary);
+  font-size: 18px; font-weight: 650; color: var(--text-primary);
   overflow-wrap: anywhere;
 }
 .head-meta {
@@ -257,9 +309,33 @@ function rowsOf(cols?: string[], rows?: unknown[][]) {
 }
 
 /* ── 区块 ── */
-.block { padding: 16px 0; border-bottom: 1px solid var(--border-soft); }
-.block-title { font-size: 14px; font-weight: 650; color: var(--text-primary); margin: 0 0 10px; }
+.block { padding: 12px 0; }
+.block:first-child { padding-top: 0; }
+.block-title { font-size: 16px; font-weight: 650; color: var(--text-primary); margin: 0 0 10px; }
 .input-block { padding-top: 0; }
+
+/* ── 判因分支与排查 SQL ── */
+.cause-branches { display: flex; flex-direction: column; gap: 10px; margin-bottom: 12px; }
+.cause-branch { background: var(--surface-subtle); border: 1px solid var(--border-soft); border-radius: var(--radius-sm); padding: 10px 12px; }
+.cause-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.cause-tag { font-size: 11px; font-weight: 700; color: #fff; background: var(--accent, #1677ff); padding: 1px 6px; border-radius: 3px; }
+.cause-cond { font-size: 13px; color: var(--text-secondary); margin: 2px 0 4px; }
+.cause-logic { font-size: 12px; color: var(--text-muted); white-space: pre-wrap; margin: 4px 0 0; font-family: inherit; }
+.queries { display: flex; flex-direction: column; gap: 8px; }
+.query { background: var(--surface-subtle); border: 1px solid var(--border-soft); border-radius: var(--radius-sm); }
+.query summary { padding: 8px 12px; cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 8px; }
+.q-tag { font-size: 11px; font-weight: 700; color: var(--text-secondary); background: var(--surface-hover, #eef); padding: 1px 6px; border-radius: 3px; }
+.readonly-badge { font-size: 10px; color: var(--success); border: 1px solid var(--success); padding: 0 4px; border-radius: 3px; margin-left: auto; }
+.q-purpose { font-size: 12px; color: var(--text-secondary); padding: 0 12px 4px; margin: 0; }
+.q-precondition { font-size: 12px; color: var(--warning); padding: 4px 12px 0; margin: 0; font-weight: 600; }
+.finding-impact { font-size: 13px; color: var(--text-secondary); background: var(--surface-subtle); border-left: 3px solid var(--warning); padding: 6px 10px; margin: 0 0 10px; border-radius: 0 var(--radius-sm) var(--radius-sm) 0; }
+.q-sql { font-size: 12px; font-family: ui-monospace, Menlo, Consolas, monospace; background: var(--surface-subtle); border: 1px solid var(--border-soft); border-radius: var(--radius-sm); padding: 8px 12px; margin: 0 12px 6px; overflow-x: auto; white-space: pre; color: var(--text-primary); }
+.q-params, .q-interp { padding: 0 12px 8px; font-size: 12px; }
+.q-params-title { color: var(--text-muted); font-weight: 600; display: block; margin-bottom: 2px; }
+.q-param { display: inline-block; margin-right: 12px; color: var(--text-secondary); }
+.q-param code { background: var(--surface-hover, #eef); padding: 0 4px; border-radius: 2px; }
+.q-interp-row { margin: 2px 0; color: var(--text-secondary); }
+.q-interp-row code { background: var(--surface-hover, #eef); padding: 0 4px; border-radius: 2px; margin-right: 4px; }
 .raw-log { background: var(--surface-subtle); border: 1px solid var(--border-soft); border-radius: var(--radius-sm); }
 .raw-log summary { padding: 7px 12px; cursor: pointer; color: var(--text-secondary); font-size: 12px; font-weight: 600; }
 .raw-log summary small { margin-inline-start: 10px; font-size: 11px; font-weight: 400; }
@@ -279,8 +355,8 @@ function rowsOf(cols?: string[], rows?: unknown[][]) {
 
 /* ── 证据卡片 ── */
 .ev-card {
-  margin-bottom: 14px; padding: 14px;
-  background: var(--surface-subtle); border: 1px solid var(--border-soft); border-radius: 6px;
+  margin: 12px 0; padding-left: 14px;
+  border-left: 2px solid var(--border);
 }
 .ev-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; flex-wrap: wrap; }
 .ev-title { font-weight: 600; font-size: 14px; flex: 1; min-width: 0; }
@@ -288,7 +364,7 @@ function rowsOf(cols?: string[], rows?: unknown[][]) {
 .ev-tag[data-status='ok'] { background: var(--success-soft); color: var(--success); }
 .ev-tag:is([data-status='not_run'], [data-status='not_configured']) { background: var(--warning-soft); color: var(--warning); }
 .ev-tag:is([data-status='error'], [data-status='denied']) { background: var(--danger-soft); color: var(--danger); }
-.ev-tag.primary { background: #e6f4ff; color: var(--brand); border: 1px solid #91caff; }
+.ev-tag.primary { background: var(--brand-soft); color: var(--blue-text); border: 1px solid var(--brand-border); }
 .ev-msg { margin: 0 0 8px; font-size: 13px; color: var(--text-secondary); }
 .ev-err { color: var(--danger); }
 .ev-target { margin: 0 0 8px; font-size: 12px; color: var(--text-muted); }
@@ -299,15 +375,12 @@ function rowsOf(cols?: string[], rows?: unknown[][]) {
 
 /* ── 降级 ── */
 .degrade {
-  margin-top: 10px; padding: 10px 12px; background: #fffbe6;
-  border: 1px solid #ffe58f; border-radius: 4px; font-size: 13px; color: #d48806;
+  margin-top: 10px; padding: 10px 12px; background: var(--warning-soft);
+  border: 1px solid var(--warning); border-radius: 4px; font-size: 13px; color: var(--warning);
 }
 .degrade p { margin: 2px 0; }
 
 /* ── 根因 ── */
-.root-box {
-  padding: 12px; background: var(--surface-subtle); border: 1px solid var(--border-soft); border-radius: var(--radius-sm);
-}
 .root-text { margin: 0 0 8px; line-height: 1.7; }
 .root-meta { font-size: 12px; color: var(--text-secondary); }
 .root-src { margin-top: 6px; font-size: 12px; color: var(--text-muted); }
