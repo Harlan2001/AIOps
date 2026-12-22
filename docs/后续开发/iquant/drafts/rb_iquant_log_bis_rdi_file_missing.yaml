@@ -1,0 +1,29 @@
+# iQuant bis：RDI 导入文件不存在
+# 证据：55 环境实际 ERROR + 已交付分支源码；部署二进制与源码 commit 尚未核对。
+# 现场日志：2026-12-02 08:00:00.840 +0800，bis / RDIParseHandler 111。
+# java.io.FileNotFoundException: 标准利率互换_20261202.xml.zip (No such file or directory)
+# 堆栈：RDIParseHandler.parserHandler:94 -> handler:47 -> RDIImportThread.doRdiImport:92。
+# 本地取证：var/local-run/iquant-log-review/10.242.184.51_bis_0.log（日志末尾片段）。
+# 源码：ceres_bis / dev-2.0.0 / 2dfdafc92489，完整 commit 见包内 SOURCE-PROVENANCE.json。
+# bis-service/src/main/java/com/kingstar/ceres/bis/handler/RDIParseHandler.java
+#   :37-54 handler，解析失败记录 RDI handler error 并返回 false。
+#   :92-112 parserHandler，:94 打开 ZIP，失败时记录异常并再次抛出。
+#   :122-136 rdiImport，先 clearOldData 再分批写入。
+# bis-service/src/main/java/com/kingstar/ceres/bis/handler/RDIImportThread.java
+#   :80-97 doRdiImport，:100-113 按返回值填写任务步骤的成功或失败信息。
+# 适用条件：bis 的 RDI 文件导入；同一事件同时包含 RDIParseHandler、
+# FileNotFoundException 和 No such file or directory，并定位到打开 ZIP 的调用。
+id: rb_iquant_log_bis_rdi_file_missing
+title: bis RDI 导入文件不存在
+steps: []
+default:
+  root: >-
+    bis 在 RDI 文件导入时，按任务传入的路径打开 ZIP 文件失败，
+    日志为 FileNotFoundException，原因为 No such file or directory。
+    该次调用在文件解析入口失败，随后返回导入失败，本次调用尚未进入清理旧数据和写入数据的阶段。
+    文件为何未出现在该路径，需要继续核对任务日期、文件路径和上游下载结果。
+  action:
+    - "从同一报错和前后日志中记录文件完整路径、文件名、任务日期、step 和 categoryCode。按该路径检查服务所在机器的目录和文件是否存在，核对文件名中的业务日期与任务日期是否一致。"
+    - "核对上游下载或文件投递结果。路径或日期配置错误时，先核准任务参数；确实缺文件时，从对应业务日期的原始数据来源补齐完整 ZIP，并确认服务进程可读取、压缩包可正常打开。"
+    - "重新导入前，核对该日期和数据类别是否已有成功结果，并记录现有数据情况。源码在解析成功后会先清理旧数据再分批写入，应由该任务的业务负责人确认补跑范围和原数据恢复方式，再通过既有导入入口补跑对应失败步骤。"
+    - "补跑后同时核对任务步骤执行结果、目标业务数据和日志。确认该日期和类别的步骤为执行成功、数据条数与文件内容相符，且同一路径未再次出现文件不存在错误。"

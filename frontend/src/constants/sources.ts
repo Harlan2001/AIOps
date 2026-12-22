@@ -1,9 +1,11 @@
+import type { PlatformId } from './platforms'
+
 export interface SourceOption {
   id: string
   label: string
 }
 
-// 单条诊断与批量回放只支持后端 error_records.SOURCES 中的 7 个取数来源。
+// 诊断会话与批量回放只支持后端 error_records.SOURCES 中的 7 个取数来源。
 export const DIAGNOSE_SOURCES: SourceOption[] = [
   { id: 'ftr_err', label: '期货错误委托' },
   { id: 'quote_err', label: '报价错误委托' },
@@ -63,7 +65,9 @@ export const LOG_SOURCES: SourceOption[] = [
   ...DIAGNOSE_SOURCES,
   ...DIMPLE_SOURCES,
   ...IQUANT_SOURCES,
-  { id: 'iquant_log', label: 'iQuant 技术日志' },
+  { id: 'iquant_log', label: '手动技术日志' },
+  { id: 'iquant_manual', label: '手动风控报错' },
+  { id: 'manual_dimple', label: '手动粘贴报错' },
 ]
 export const SOURCE_LABELS: Record<string, string> = Object.fromEntries(
   LOG_SOURCES.map((item) => [item.id, item.label]),
@@ -109,4 +113,30 @@ export const REALTIME_SOURCE_LABELS: Record<string, string> = {
   dimple_trader_delivery_declare_trade: '交易员交割申报成交',
   dimple_trader_exposure: '交易员风险敞口',
   dimple_trader_qty_weight_limit: '交易员数量重量限额',
+}
+
+// 平台归属与后端 line 口径保持一致：
+// - Dimple：7 张历史错误表 + 全部 dimple_ 实时来源
+// - iQuant：全部 iquant_ 来源（实时事件与技术日志）
+export function isPlatformSource(id: string | null | undefined, platform: PlatformId): boolean {
+  if (!id) return false
+  if (platform === 'iquant') return id.startsWith('iquant_')
+  return id === 'manual_dimple' || id.startsWith('dimple_') || DIAGNOSE_SOURCES.some((item) => item.id === id)
+}
+
+// 历史诊断筛选来源：仅展示当前平台来源。
+export function logSourcesForPlatform(platform: PlatformId): SourceOption[] {
+  return LOG_SOURCES.filter((item) => isPlatformSource(item.id, platform))
+}
+
+// 实时监控筛选来源：仅展示当前平台来源。
+export function realtimeSourceLabelsForPlatform(platform: PlatformId): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(REALTIME_SOURCE_LABELS).filter(([id]) => isPlatformSource(id, platform)),
+  )
+}
+
+// 单条取数与批量回放只支持后端 error_records.SOURCES（7 张 Dimple 历史错误表）。
+export function diagnoseSourcesForPlatform(platform: PlatformId): SourceOption[] {
+  return platform === 'dimple' ? DIAGNOSE_SOURCES : []
 }

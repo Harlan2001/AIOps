@@ -1,10 +1,45 @@
-# iQuant 技术报错 runbook：数据库连接池失败
+# 通用数据库连接池异常：HikariCP/Druid 连接池无法获取连接或连接失效
+# 涉及服务：所有使用数据库的微服务（bis/clear/front/risk/trade 等）
 id: rb_iquant_log_db_pool
 title: 数据库连接池失败
 steps: []
+finding:
+  source_refs:
+    - "通用数据库连接池异常 · HikariCP/Druid 连接获取失败或连接失效"
+    - "现场样本需从日志定位具体数据源（datasource）和连接池类型"
+  impact: "连接池失败导致业务请求无法获取数据库连接，该服务的数据库操作全部受阻。若持续，依赖该服务的上游业务连锁超时。通常表现为接口响应慢或 500 错误。"
+  cause_branches:
+    - id: A
+      name: 数据库不可达或认证失败
+      condition: "连接池无法建立到数据库的新连接"
+      source_logic: "连接池初始化或扩容时创建新连接失败（网络不可达/认证失败/数据库拒绝）。根因是数据库故障或网络中断。"
+      entry_evidence: "日志含 'Connection refused'/'Connection timed out'/'authentication failed'，创建连接时即失败"
+    - id: B
+      name: 连接泄漏（连接未释放）
+      condition: "连接池中的连接被长期占用未归还"
+      source_logic: "业务代码获取连接后未在 finally 中关闭（如异常路径漏 close），连接池耗尽。新请求等待超时（Hikari: connectionTimeout）。根因是代码缺陷。"
+      entry_evidence: "日志含 'Connection is not available, request timed out after XXXms'，池活跃连接数达上限"
+    - id: C
+      name: 慢 SQL 或大事务占满连接
+      condition: "少量慢查询长期占用连接"
+      source_logic: "某条 SQL 执行极慢（如全表扫、锁等待）或大事务未提交，占用多个连接不释放，池耗尽。根因是 SQL 性能问题或事务设计问题。"
+      entry_evidence: "数据库侧有锁等待/长事务（pg_stat_activity），连接池活跃连接持续高位"
+  pending:
+    - "第一步：从连接池失败日志提取数据源名、异常类型、等待超时时长"
+    - "第二步：查数据库是否可达（ping/telnet 数据库端口），确认认证是否正常"
+    - "第三步：查数据库当前会话（pg_stat_activity），确认活跃连接数、是否有锁等待/长事务，明确事务所有者"
+    - "第四步：核对连接池监控（活跃/空闲/等待连接数、借用时长和阻塞链），确认是否池耗尽"
+  recovery:
+    - "原因 A（数据库不可达）：恢复数据库或网络；确认数据库连接数未达上限（max_connections）。先确认可用连接恢复与目标请求结果，再评估是否需要重启服务让连接池重新初始化"
+    - "原因 B（连接泄漏）：排查代码中获取连接后未 close 的路径（grep getConnection/DataSource），补 finally close。临时重启服务可释放泄漏连接，但须先确认重启不影响在途事务"
+    - "原因 C（慢 SQL）：从 pg_stat_activity 定位慢 SQL 和锁等待，明确事务所有者；优化 SQL 或由责任人 kill 阻塞会话。不能直接结束会话，须先确认会话所有者和事务状态"
+    - "验证：连接池监控恢复正常（活跃连接下降、无等待）；用原业务入口验证数据库操作正常"
 default:
-  root: "数据库连接池失败：{exception}（业务日期 {trade_date}），无法从连接池获取连接，可能因数据库不可达、连接泄漏或池容量不足。"
+  root: "数据库连接池失败，无法获取连接。当前已确认的是连接获取异常，需先区分单次等待、连接泄漏和锁阻塞，再决定处置。按异常区分三种原因：① 数据库不可达或认证失败（网络/数据库故障）；② 连接泄漏（代码未释放连接）；③ 慢 SQL/大事务占满连接。连接池失败导致该服务数据库操作全部受阻。"
   action:
-    - "确认数据库是否可达、连接数是否打满"
-    - "检查连接是否未正确释放（连接泄漏），核对池最大连接与超时配置"
-    - "必要时扩容连接池并重启，定位长时间占用连接的慢 SQL"
+    - "【第一步·查日志】从连接池失败日志提取数据源名、异常类型、超时时长。"
+    - "【第二步·判因】'Connection refused/timed out/auth failed' → 原因 A；'request timed out' + 池耗尽 → 原因 B/C；查 pg_stat_activity 有锁等待/长事务 → 原因 C。"
+    - "【原因 A】恢复数据库/网络；确认 max_connections；先确认可用连接恢复，再评估是否重启服务。"
+    - "【原因 B】排查代码未 close 连接的路径；临时重启须先确认不影响在途事务。"
+    - "【原因 C】定位慢 SQL/锁等待（pg_stat_activity），明确事务所有者；优化或由责任人 kill 阻塞会话，不能直接结束会话。"
+    - "【验证】连接池监控恢复（活跃下降、无等待）；原业务入口验证数据库操作正常。"

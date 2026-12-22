@@ -12,13 +12,14 @@
   1. 按 target 取得/复用 SSH 连接（同 host 只建一条），SFTP stat 每个日志文件，
      按 inode/大小判断轮转，确定读取区间；
   2. read_range 拉取字节增量，decode 后交给 target.format 对应的适配器切分、归类；
-  3. 稳定指纹去重，未见过的报错渲染为标准记录，委托 DiagnosticService
+  3. 按文件及批次内原始事件位置跳过已成功的重试项，未见过的报错渲染为标准记录，委托 DiagnosticService
      诊断并 best-effort 落库（复用规则引擎 / LLM / 统一实时页）；
   4. 成功后推进文件 offset 与已见指纹；任一条诊断/落库失败则该文件本轮
      不推进 offset，下轮整段重读，已成功条目靠指纹跳过，保证不漏。
 
 单文件/单 target 异常隔离，不影响调度器与其他任务。
 """
+import hashlib
 import json
 import logging
 from datetime import datetime
@@ -212,6 +213,10 @@ class LogCursorStore:
     def mark(self, inode, fingerprint):
         self._seen[self._seen_key(inode, fingerprint)] = datetime.now().timestamp()
 
+    def forget_batch(self, inode, batch):
+        prefix = self._seen_key(inode, batch + ":")
+        self._seen = {k: v for k, v in self._seen.items() if not k.startswith(prefix)}
+
     def save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".json.tmp")
@@ -281,13 +286,16 @@ def _process_one_file(target, path, client, adapter, cursor, summary, svc):
 
     pending = []
     ignore_patterns = target.get("ignore_patterns")
-    for parsed in parsed_list:
+    # 消息模板只用于相似性归类。仅在重读同一失败批次时跳过已确认的事件。
+    batch = hashlib.sha256(f"{file_key}|{inode}|{start}|".encode()).hexdigest()
+    for index, parsed in enumerate(parsed_list):
         if is_ignored(parsed, ignore_patterns):
             # 噪声 ERROR：不诊断、不落库，仅计数，避免刷屏淹没真实报错。
             summary["suppressed"] += 1
             fstat["suppressed"] += 1
             continue
-        fp = make_fingerprint(parsed, service_name)
+        raw_event = f"{index}|{parsed.get('header')}|{parsed.get('body')}"
+        fp = batch + ":" + hashlib.sha256(raw_event.encode()).hexdigest()
         if cursor.seen(inode, fp):
             summary["skipped_seen"] += 1
             continue
@@ -314,6 +322,8 @@ def _process_one_file(target, path, client, adapter, cursor, summary, svc):
             summary["diagnosed"] += 1
             fstat["diagnosed"] += 1
 
+    if not file_had_error:
+        cursor.forget_batch(inode, batch)
     new_offset = start if file_had_error else start + read_len
     cursor.update_file(file_key, new_offset, inode, size)
     if size - new_offset > 0:

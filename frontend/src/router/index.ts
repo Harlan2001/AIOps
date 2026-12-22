@@ -1,9 +1,11 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
+import { usePlatformStore } from '@/stores/platform'
+
 const router = createRouter({
   history: createWebHistory('/'),
   routes: [
-    { path: '/', redirect: '/dashboard' },
+    { path: '/', redirect: '/diagnose' },
     {
       path: '/dashboard',
       name: 'dashboard',
@@ -14,37 +16,29 @@ const router = createRouter({
       path: '/diagnose',
       name: 'diagnose',
       component: () => import('@/views/diagnose/DiagnoseView.vue'),
-      meta: { title: '单条诊断' },
+      meta: { title: '诊断会话' },
     },
     {
       path: '/batch',
       name: 'batch',
       component: () => import('@/views/batch/BatchView.vue'),
-      meta: { title: '批量回放' },
+      meta: { title: '批量回放', platform: 'dimple' },
     },
     {
       path: '/realtime',
       name: 'realtime',
       component: () => import('@/views/realtime/RealtimeView.vue'),
-      meta: { title: '实时异常' },
-    },
-    {
-      path: '/status',
-      name: 'status',
-      component: () => import('@/views/status/StatusView.vue'),
-      meta: { title: '服务状态' },
+      meta: { title: '实时监控' },
     },
     {
       path: '/preopen',
       name: 'preopen',
       component: () => import('@/views/preopen/PreopenView.vue'),
-      meta: { title: '开盘前检查' },
+      meta: { title: '开盘检查', platform: 'iquant' },
     },
     {
       path: '/history',
-      name: 'history',
-      component: () => import('@/views/history/HistoryView.vue'),
-      meta: { title: '历史诊断' },
+      redirect: to => ({ name: 'realtime', query: { ...to.query, view: 'history' } }),
     },
     {
       path: '/route-error',
@@ -61,8 +55,18 @@ const router = createRouter({
   ],
 })
 
+router.beforeEach((to) => {
+  const platform = usePlatformStore()
+  if (platform.ready && to.meta.platform && to.meta.platform !== platform.platform) {
+    return { name: 'diagnose' }
+  }
+  return true
+})
+
 router.afterEach((to) => {
-  document.title = `${String(to.meta.title ?? '工作台')} · DIMPLE AIOps`
+  const platform = usePlatformStore()
+  if (!platform.ready) { document.title = '选择监控平台 · AIOps'; return }
+  document.title = `${String(to.meta.title ?? '工作台')} · AIOps · ${platform.current.name}`
 })
 
 router.onError(() => {

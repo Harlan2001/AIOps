@@ -530,6 +530,23 @@ def build_client(cfg):
         timeout=cfg.get("timeout", 10))
 
 
+def collection_status():
+    """供监控页区分零条异常与采集失败。只公开计数和时间，不返回游标或上游响应。"""
+    try:
+        cfg = load_dimple_config()
+        if not cfg.get("enabled"):
+            return {"state": "disabled"}
+        last = CursorStore().data.get("last_collection")
+        if not last:
+            return {"state": "pending"}
+        stamp = datetime.fromisoformat(last["time"])
+        stale = (datetime.now() - stamp).total_seconds() > 120 * int(cfg.get("interval_minutes") or 5)
+        return {"state": "stale" if stale else "finished", "time": last["time"],
+                "total": int(last["total"]), "failed": int(last["failed"])}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"state": "unavailable"}
+
+
 def _is_summary_row(raw):
     """识别接口返回的"合计/小计"汇总行（非真实告警，不应落库）。
 
@@ -637,6 +654,12 @@ def run_realtime_collection(svc=None):
         summary["new"] += len(recs)
         summary["errors"] += diag_errors
 
+    cursor.data["last_collection"] = {
+        "time": datetime.now().isoformat(timespec="seconds"),
+        "total": len(summary["endpoints"]),
+        "failed": sum(1 for row in summary["endpoints"].values()
+                      if row.get("error") or row.get("fetch_errors") or row.get("errors")),
+    }
     cursor.save()
     _logger.info("实时采集完成 batch=%s 新增=%d 诊断异常=%d",
                  batch_id, summary["new"], summary["errors"])

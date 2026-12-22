@@ -1,13 +1,71 @@
-# 源码：strategy-module VS.2.0.8-POC @ 77c34b1e5509，QtBizBackTestRequestServiceImpl.java:243 有策略信息存在性检查。
-# 补充出处：factor-module VF.2.0.8-POC @ 4a4a9375f04a，DownloadCenterController.java:75、83 检查登录及文件 ID。
+# 源码：strategy-module VS.2.0.8-POC @ 77c34b1e5509（量化策略）
+#   QtBizBackTestRequestServiceImpl.java:243 —— 策略信息存在性检查，不存在时抛 ServiceException
+# factor-module VF.2.0.8-POC @ 4a4a9375f04a（量化因子）
+#   DownloadCenterController.java:75 —— 用户未登录校验
+#   DownloadCenterController.java:83 —— 文件 ID 不能为空校验
 # 已知示例来自量化仓库。部署清单中的 quant-support 属 C 类，本次 A 类现场样本未核验对应事件。
+# ServiceException 是量化平台统一的业务异常封装，通常含 errorCode 和 errorMsg。
 id: rb_iquant_log_service_exception
 title: 量化平台 ServiceException 排查
 steps: []
+finding:
+  source_refs:
+    - "strategy-module @ 77c34b1e5509 · QtBizBackTestRequestServiceImpl.java:243（策略信息存在性检查）"
+    - "factor-module @ 4a4a9375f04a · DownloadCenterController.java:75（用户未登录校验）"
+    - "factor-module @ 4a4a9375f04a · DownloadCenterController.java:83（文件 ID 不能为空校验）"
+  impact: "ServiceException 是量化平台（策略回测/因子下载）的业务异常。策略回测报错时该次回测请求失败；下载中心报错时该次下载失败。通常不阻断交易系统，影响范围限于本次量化操作。"
+  # ServiceException 本身是异常封装，根因按抛出场景分
+  cause_branches:
+    - id: A
+      name: 业务对象不存在（策略/因子/文件）
+      condition: "errorMsg 含'不存在'，对应策略信息或文件 ID 未找到"
+      source_logic: |
+        QtBizBackTestRequestServiceImpl.java:243：回测请求引用的策略在当前环境不存在时抛 ServiceException。
+        DownloadCenterController.java:83：文件 ID 为空或不存在时抛。
+        判定：看 errorMsg 是否含'策略信息不存在''文件不存在'等。
+      entry_evidence: "errorMsg 含'不存在'（策略/因子/文件）"
+    - id: B
+      name: 会话或权限校验未通过
+      condition: "errorMsg 含'未登录''无权限''未授权'等"
+      source_logic: |
+        DownloadCenterController.java:75：用户未登录时抛 ServiceException。
+        各模块校验用户会话和权限，不通过时抛异常。
+        判定：看 errorMsg 是否含'登录''权限''授权'。
+      entry_evidence: "errorMsg 含'未登录''无权限''未授权'"
+    - id: C
+      name: 入参校验未通过
+      condition: "errorMsg 含'不能为空''不合法'等校验文本"
+      source_logic: |
+        DownloadCenterController.java:83：文件 ID 不能为空。
+        各 Controller/Service 校验入参，不合法时抛 ServiceException。
+        判定：看 errorMsg 是否为固定校验文本。
+      entry_evidence: "errorMsg 含'不能为空''不合法''格式错误'"
+    - id: D
+      name: 下游返回错误被包装
+      condition: "ServiceException 由下游调用失败包装而来"
+      source_logic: |
+        量化平台调用下游（数据源/计算引擎）失败时，catch 异常后包装为 ServiceException。
+        判定：看堆栈是否有下游调用，errorMsg 是否为下游返回消息。
+      entry_evidence: "堆栈含下游调用；errorMsg 为下游返回文本"
+  # ServiceException 主要靠日志消息判因，不直接查业务库
+  queries: []
+  pending:
+    - "第一步：从 ERROR 日志提取 ServiceException 的 errorMsg 和抛出点（区分策略回测/下载中心/其他模块）"
+    - "第二步：按 errorMsg 判因——'不存在'→原因 A；'未登录/权限'→原因 B；'不能为空'→原因 C；下游消息→原因 D"
+    - "第三步：原因 A 核对策略/文件是否存在；原因 B 刷新会话；原因 C 补齐参数；原因 D 关联下游日志"
+  recovery:
+    - "原因 A（不存在）：核对请求引用的策略/因子/文件 ID 在当前环境是否存在，确认环境一致（测试/生产数据隔离）"
+    - "原因 B（会话/权限）：按既有认证流程刷新会话，确认用户有对应操作权限后重试"
+    - "原因 C（入参校验）：补齐缺失参数（文件 ID 等），在调用前校验非空"
+    - "原因 D（下游失败）：关联下游同次调用日志，按下游报错处理"
+    - "验证：修正后按原业务入口重试，确认回测/下载操作成功"
 default:
-  root: "量化平台 ServiceException 可能记录业务条件检查失败或下游返回的错误。按完整类名、消息和模块中的抛出点核实，当前证据仅支持排查方向。"
+  root: "量化平台 ServiceException 是策略回测/因子下载的业务异常封装。根因按抛出场景分四种：① 业务对象不存在（策略/因子/文件）；② 会话或权限校验未通过；③ 入参校验未通过；④ 下游返回错误被包装。"
   action:
-    - "按实际报错服务和异常调用点核对请求对象、策略或回测记录。消息涉及会话时，核对当时的登录状态。"
-    - "回测请求报‘策略信息不存在’时，核对请求引用的策略及当前环境中的策略记录。下载中心报‘用户未登录’或‘下载文件ID不能为空’时，分别核对会话和请求中的文件 ID。"
-    - "若代码将下游返回消息包装成 ServiceException，继续关联下游同次调用和响应。"
-    - "修正已确认的问题后，按业务入口核对查询或任务状态，确认结果符合原请求。"
+    - "【第一步·提取消息】从 ERROR 日志提取 ServiceException 的 errorMsg 和抛出点（QtBizBackTestRequestServiceImpl/DownloadCenterController 等）。"
+    - "【第二步·判因】errorMsg 含'不存在'→原因 A；'未登录/权限'→原因 B；'不能为空'→原因 C；下游消息→原因 D。"
+    - "【原因 A·不存在】核对策略/因子/文件 ID 在当前环境是否存在，确认环境一致。"
+    - "【原因 B·会话权限】刷新会话，确认用户有对应操作权限后重试。"
+    - "【原因 C·入参校验】补齐缺失参数（文件 ID 等），调用前校验非空。"
+    - "【原因 D·下游失败】关联下游同次调用日志，按下游报错处理。"
+    - "【验证】修正后按原业务入口重试，确认回测/下载操作成功。"

@@ -6,7 +6,8 @@
 # 三个维度：
 #   1. bis 基础信息就绪 —— bis 服务健康 + 每日初始化任务全部成功
 #   2. 核心服务就绪     —— commons / front / risk actuator 健康
-#   3. 交易通道连通     —— CFETS / SGE / SHFE 通道 session 日志证据（待调研）
+#   3. 交易通道连通     —— CFETS / SGE / SHFE 通道 session 日志证据
+#                          （CFETS 已确认：front_cmdm 的 "Received logon response"）
 
 # 功能总开关。false（默认）不启动；true 时 FastAPI 启动注册开盘前定时检查。
 enabled: false
@@ -51,15 +52,14 @@ bis_init:
   # bis 初始化任务查询 API（bis 服务自身端点，非 iQuant 网关）
   api: "http://10.242.184.51:9050/v1/base_init/list"
 
-  # 必需初始化任务（从 bis 源码 InitTaskConstant.java 确认）
-  # task_id: bis 任务 ID；name: 中文名；required: true=失败阻断, false=失败仅告警
+  # 仅列“当日(initDate)开盘交易”的必要任务（从 bis 源码 InitTaskConstant.java
+  # 与 InitTaskController.java 确认）。任务 10/60/80 的 opDate 属于上一交易日
+  # (carryOverDate)：10 结转、60 昨日日终持仓统计为上日日终批次，80 成交利差
+  # 计算为成交后处理，均非当日开盘前置，故不纳入。
   required_tasks:
-    - { task_id: "10", name: "结转任务",        required: true }
     - { task_id: "20", name: "RDI文件导入任务",  required: true }
     - { task_id: "30", name: "重置序列号任务",   required: true }
-    - { task_id: "60", name: "日终持仓统计",     required: false }
     - { task_id: "70", name: "日初持仓初始化",   required: true }
-    - { task_id: "80", name: "债券成交利差计算",  required: false }
 
 # =============== 维度三：交易通道检查 ===============
 # SSH 连接默认参数（各通道可逐项覆盖）
@@ -70,8 +70,7 @@ ssh_defaults:
   key_filename: ""
   timeout: 10
 
-# session 时间窗口（分钟）：日志中最近 N 分钟内的 session 建立记录视为通道连通
-session_log_window_minutes: 5
+# 通道判定以前置机实时心跳为准（不再使用历史 session 时间窗口）
 
 # 各通道超时（秒）
 timeouts:
@@ -80,57 +79,36 @@ timeouts:
   sftp: 10
 
 channels:
-  # ---- CFETS 通道（银行间本币市场，大前台直连）----
+  # ---- CFETS 通道（银行间本币市场，前置 front_cmdm 发起）----
+  # 权威证据：前置机每 5 秒心跳，connections 内每个会话带 serviceID/status。
+  # IPD（交易/下单）必需，不通即不可交易；MKT（行情）可选，不通仅告警。
   - id: CFETS
     market: CFETS
-    # 大前台 front 服务即 CFETS 前置
-    gateway_host: "10.242.184.49"
-    gateway_port: 9640
-    ssh_host: "10.242.184.49"
-    log_path: "/home/admin/app/ceres_fiims_front/log/front/runtime.log"
-    session_keywords:
-      - "session established"
-      - "CFETS login success"
-      - "登录成功"
-      - "connected"
-      - "会话建立成功"
-    disconnect_keywords:
-      - "session disconnected"
-      - "连接断开"
-      - "重连失败"
-      - "disconnected"
-      - "login failed"
+    gateway_host: "10.242.184.54"
+    gateway_port: 8094
+    ssh_host: "10.242.184.54"
+    log_path: "/home/admin/logs/front_cmdm/runtime.log"
+    sessions:
+      - { service_id: "CFETS-IPD-INFI-1", role: "交易(IPD)", required: true }
+      - { service_id: "CFETS-MKT-INFI-1", role: "行情(MKT)", required: false }
 
   # ---- SGE 通道（上海黄金交易所，独立网关）----
-  # TODO：gateway_host / log_path 需与网关负责人确认
+  # TODO：gateway_host / log_path / sessions 需与网关负责人确认
   # - id: SGE
   #   market: SGE
   #   gateway_host: "10.242.x.x"
   #   gateway_port: 22
   #   log_path: "/path/to/sge/gateway/runtime.log"
-  #   session_keywords:
-  #     - "SGE session connected"
-  #     - "上金所连接成功"
-  #     - "网关登录成功"
-  #   disconnect_keywords:
-  #     - "session disconnected"
-  #     - "连接断开"
-  #     - "重连失败"
-  #     - "认证失败"
+  #   sessions:
+  #     - { service_id: "...", role: "交易", required: true }
 
   # ---- SHFE 通道（上海期货交易所，独立网关）----
-  # TODO：gateway_host / log_path 需与网关负责人确认
+  # TODO：gateway_host / log_path / sessions 需与网关负责人确认
   # - id: SHFE
   #   market: SHFE
   #   gateway_host: "10.242.x.x"
   #   gateway_port: 22
   #   log_path: "/path/to/shfe/gateway/runtime.log"
-  #   session_keywords:
-  #     - "SHFE session connected"
-  #     - "上期所连接成功"
-  #     - "网关登录成功"
-  #   disconnect_keywords:
-  #     - "session disconnected"
-  #     - "连接断开"
-  #     - "重连失败"
+  #   sessions:
+  #     - { service_id: "...", role: "交易", required: true }
   #     - "认证失败"

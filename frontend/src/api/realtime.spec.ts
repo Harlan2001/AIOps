@@ -52,4 +52,29 @@ describe('getRealtimeAlarms', () => {
       diag_class: 'biz',
     })
   })
+
+  it('历史视图保留平台、类型和日期，取消实时来源限制', async () => {
+    await getRealtimeAlarms(10, 10, false, {
+      history: true, line: 'metal', source: 'manual_dimple', diag_type: 'example',
+      start_date: '20261201', end_date: '20261216',
+    })
+    expect(mocks.getDiagnoses).toHaveBeenCalledWith({
+      offset: 10, limit: 10, realtime_only: false, anomaly_only: false,
+      line: 'metal', source: 'manual_dimple', diag_type: 'example',
+      start_date: '20261201', end_date: '20261216',
+    })
+  })
+
+  it('支持按人工标注状态筛选实时记录', async () => {
+    await getRealtimeAlarms(0, 10, true, { annot_status: 'wrong', line: 'metal' })
+
+    expect(mocks.getDiagnoses).toHaveBeenCalledWith({
+      offset: 0,
+      limit: 10,
+      anomaly_only: true,
+      realtime_only: true,
+      annot_status: 'wrong',
+      line: 'metal',
+    })
+  })
 })

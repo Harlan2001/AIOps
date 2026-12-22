@@ -43,6 +43,17 @@ defaults:
     - "发送心跳失败准备重连"
 
 # 被监控服务列表。文件路径按部署清单“日志路径”填写，下面为示例，部署时按实际替换。
+# 单条诊断可读取部署方提供的授权 UTF-8 JSONL 归档（绝对路径，留空关闭）。
+# 原始日志仍作为身份锚点，数据库字段的当前值不能充当历史证据。
+# BIS 的 risk_snapshot_at_error 行应包含：trace_id、env、path、call_id、
+# service=fiims-risk、result_id、as_of（与 BIS 报错时点一致）、trade_part（可明确为 null）。
+# 仅导出能覆盖该时点的真实历史版本。仍需独立的同次子调用记录锁定 result_id。
+# parameter_evidence_file: ""
+# CLEAR 的 curve_selected 行应包含：env、calc_date、bond_code、pid、thread、
+# error_time（与 CLEAR 报错时点一致）、curve_id。
+# curve_build_at_error 行应包含：env、calc_date、curve_id、as_of（同报错时点）、
+# state（available、pending 或 failed）。日期、进程号为字符串，时间须带时区。
+# clear_curve_evidence_file: ""
 targets:
   # ① 标准 VAR_LOG_PATTERN（33 个 runtime.log 及 7 个 JSW application.log 同源）。
   - name: "fiims-risk"              # target 名；省略 service_name 时即作为服务名

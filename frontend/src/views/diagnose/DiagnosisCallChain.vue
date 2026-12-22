@@ -28,15 +28,16 @@ const nodes = computed(() => callRoute(props.analysis, props.timeline))
           <span>{{ node.linkLabel }}</span>
         </div>
 
-        <div class="chain-node" :class="{ failure: node.failure }">
+        <details class="chain-node" :class="{ failure: node.failure }"><summary>
           <div class="node-header">
             <strong>{{ node.service }}</strong>
             <span v-if="node.failure" class="failure-label">报错点</span>
           </div>
           <code v-if="node.request" class="node-request">{{ node.request }}</code>
+          </summary>
           <p v-if="node.detail">{{ node.detail }}</p>
-          <small v-if="!timeline.length && node.source">{{ node.source }}</small>
-        </div>
+          <small>{{ node.time }} · {{ node.source }}</small>
+        </details>
       </li>
     </ol>
 
@@ -59,6 +60,18 @@ const nodes = computed(() => callRoute(props.analysis, props.timeline))
 </template>
 
 <style scoped>
+.chain-node summary { cursor: pointer; list-style: none; }
+.chain-node summary::-webkit-details-marker { display: none; }
+.chain-node summary::after {
+  content: '展开证据 ﹀';
+  display: block;
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.chain-node[open] summary::after{content:'收起证据'}
+@media(prefers-reduced-motion:no-preference){.chain-edge path{animation:draw .65s ease-out}}
+@keyframes draw{from{stroke-dasharray:0 50}to{stroke-dasharray:50 0}}
 .call-chain { container-type: inline-size; min-width: 0; }
 .chain-meta { display: flex; flex-wrap: wrap; gap: 4px 14px; color: var(--text-secondary); font-size: 12px; }
 .chain-meta:not(:empty) { margin-bottom: 10px; }

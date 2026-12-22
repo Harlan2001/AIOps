@@ -45,6 +45,8 @@ def snapshot(entry, bond, day, *, query_database=True):
     config = config if isinstance(config, dict) else {}
     qualified = snapshot_table(config, table)
     sql = dedent(_QUERIES[service]).format(table=qualified or table).strip()
+    if service == "clear" and config.get("id_column") == "indi_id":
+        sql = sql.replace("SELECT id,", "SELECT indi_id AS id,").replace("ORDER BY id", "ORDER BY indi_id")
     display.update(query=snapshot_query_plan(sql, params),
                    target=snapshot_target(config, qualified or table, entry["env"]))
     if not (bond and day):

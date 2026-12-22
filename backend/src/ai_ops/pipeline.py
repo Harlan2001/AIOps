@@ -17,6 +17,7 @@ from ai_ops.engine import parser as P
 from ai_ops.engine.rule_engine import Engine
 from ai_ops.kb.client import KnowledgeClient
 from ai_ops.llm.client import LLMClient
+from ai_ops.platforms import source_platform
 
 
 def _loc_str(loc):
@@ -101,7 +102,7 @@ def _mk_telemetry(path, llm_called=False, fallback_reason=None, rule_hit=False,
 
 
 def diagnose(rec, force_llm=False, force_fast=False, llm=None, *,
-             eng=None, kbcli=None):
+             eng=None, kbcli=None, auto_fallback=False):
     """对一条标准化记录执行规则 + 知识库 + LLM 混合诊断，返回结构化结果 dict。
 
     组件默认每次新建（脚本/CLI 用法）；服务化时可注入复用实例。
@@ -147,6 +148,9 @@ def diagnose(rec, force_llm=False, force_fast=False, llm=None, *,
         # 不再在快路径前空跑 BM25；仅当确定要走 LLM 兜底时才检索（见下方）。
 
         # ③ 规则命中 → 快速路径（零 token）；证据不完整时仍走零 token 但降置信度并标注
+        # 自动模式只在主证据不足或未识别时升级。待复测等后续事项不否定已确认的现象。
+        if auto_fallback and (degraded or type_id == "iquant_log_unclassified"):
+            force_llm = True
         if (rule_hit or degraded) and not force_llm:
             result["answer"] = _rule_answer(rule_res, confidence)
             if rule_hit:
@@ -173,7 +177,9 @@ def diagnose(rec, force_llm=False, force_fast=False, llm=None, *,
 
         # ④ LLM 兜底（规则未覆盖 / 口语化长尾 / 显式要求升级）
         # 此时才检索 KB（懒加载），供 LLM 上下文使用；不可用静默降级为 None
-        result["kb_card"] = kbcli.diagnose_card(P.normalize_skeleton(text))
+        # 当前仅接入 Dimple 的知识库，iQuant 不向其发送报错。
+        if source_platform(rec.get("source")) != "iquant":
+            result["kb_card"] = kbcli.diagnose_card(P.normalize_skeleton(text))
         ctx = {
             "ldate": ldate, "errcode": errcode, "location": result["loc"],
             "text": text,

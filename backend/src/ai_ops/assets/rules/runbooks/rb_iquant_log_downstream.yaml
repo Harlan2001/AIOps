@@ -1,10 +1,57 @@
 # iQuant 技术报错 runbook：下游服务调用失败
+# A2 #22：4xx、5xx 与网络故障分层有用，手工输入标准 Feign 异常未命中，缺少重试和降级后的业务结果。
+# 需关联调用方尝试序号、下游接收记录、状态码和最终返回。写请求先查原业务键，防止重复提交。
 id: rb_iquant_log_downstream
 title: 下游服务调用失败
 steps: []
+finding:
+  source_refs:
+    - "Feign · feign.FeignException：HTTP 状态码非 2xx 时抛出，含 status 和 body。FeignException.errorStatus / InternalServerError / BadRequest"
+    - "Spring · org.springframework.web.client.HttpServerErrorException / HttpClientErrorException：RestTemplate 调用 5xx/4xx 时抛出"
+    - "Feign · feign.RetryableException：重试时抛出，含底层异常（ConnectException/SocketTimeoutException）"
+    - "Feign 客户端 · Request.Options(connectTimeout, readTimeout) 控制超时；Retryer 控制重试次数和间隔"
+    - "业务代码常见触发点：Feign 调用下游服务、RestTemplate 调用外部接口、服务在注册中心未注册或已下线"
+  impact: "当前请求/任务因下游失败而中断或降级。若配置了重试/降级，可能不影响最终业务；否则调用方收到错误。需关联调用方尝试序号、下游接收记录、状态码和最终返回，确认重试和降级后的业务结果。"
+  cause_branches:
+    - id: A
+      name: 下游服务内部异常（返回 5xx）
+      condition: "下游返回 500/502/503 等服务端错误"
+      source_logic: |
+        被调服务内部抛异常或依赖故障，返回 5xx。Feign 包装为 FeignException.errorStatus，
+        含 HTTP 状态码和响应体。需查下游日志定位其内部根因。
+      entry_evidence: "异常消息含 HTTP 状态码 5xx，或 Feign 异常含 InternalServerError"
+    - id: B
+      name: 下游服务不可达或下线
+      condition: "连接被拒绝或超时，下游未注册或已下线"
+      source_logic: |
+        被调服务在注册中心（Nacos/Eureka）未注册、已下线、或实例全部不健康，
+        Feign 负载均衡器找不到可用实例，抛 'Load balancer does not have available server'
+        或底层 ConnectException。与原因 A 区别：请求未到达下游。
+      entry_evidence: "异常为 ConnectException/SocketTimeoutException，或 Feign 含 'Load balancer does not have available server'"
+    - id: C
+      name: 请求被下游拒绝（4xx）
+      condition: "下游返回 400/401/403 等客户端错误"
+      source_logic: |
+        请求参数错误（400）、鉴权失败（401/403）、或被限流（429），下游拒绝处理。
+        Feign 包装为 FeignException，含具体状态码和错误信息。
+      entry_evidence: "异常消息含 HTTP 4xx"
+  pending:
+    - "第一步：从异常消息提取下游服务名、HTTP 状态码、错误信息"
+    - "第二步：关联调用方尝试序号、下游接收记录、状态码和最终返回"
+    - "第三步：按状态码区分——5xx→原因 A（查下游日志）；连接拒绝/超时→原因 B；4xx→原因 C"
+    - "第四步：写请求先查原业务键，防止重复提交"
+  recovery:
+    - "原因 A：查下游服务日志定位内部根因，联动下游修复"
+    - "原因 B：确认下游服务在注册中心状态，摘除异常节点或重启；检查负载均衡配置"
+    - "原因 C：核对请求参数和鉴权信息，修正后重试"
+    - "通用：配置降级/熔断，避免下游故障级联；持续失败做限流"
+    - "验证：修复后用原请求复测，确认下游正常响应。写请求须确认原业务键未重复提交"
 default:
-  root: "下游服务调用失败：{exception}（业务日期 {trade_date}，线程 {thread}），被调服务返回 5xx 或调用链路异常。"
+  root: "下游服务调用失败：{exception}。直接原因：① 下游内部异常（5xx）；② 下游不可达或下线；③ 请求被拒绝（4xx）。需关联调用方尝试序号、下游接收记录、状态码和最终返回，确认重试和降级后的业务结果。"
   action:
-    - "确认下游服务状态与错误码，定位其内部异常"
-    - "核对注册中心/负载均衡是否摘除了异常节点"
-    - "配置降级与重试，必要时切换可用节点并联动下游修复"
+    - "【第一步·定位】从异常消息提取下游服务名和 HTTP 状态码。"
+    - "【第二步·判因】5xx→原因 A；连接拒绝/超时→原因 B；4xx→原因 C。"
+    - "【原因 A】查下游日志定位根因，联动修复。"
+    - "【原因 B】确认下游注册状态，摘除异常节点或重启。"
+    - "【原因 C】核对请求参数和鉴权。"
+    - "【验证】原请求复测，确认下游正常响应。写请求须确认原业务键未重复提交。"

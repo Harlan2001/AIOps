@@ -1,17 +1,80 @@
 # 55 环境 fiims-clear runtime.log，BondPositionMonitorTodayServiceImpl 126。
 # 源码：fiims_clear dev-2.0.0 @ 62702f903470。
 # clear-service/src/main/java/com/kingstar/ceres/clear/service/impl/BondPositionMonitorTodayServiceImpl.java:116-130。
+# 调用链：处理到期券持仓 → rdiInfoInitFeign.queryBondDetail(bondBasisInfoVo) → 判断 retCode != 100001 → continue 跳过
+# queryBondDetail 由 rdi-info-init 服务（fiims_risk/bis 基础数据）提供
 id: rb_iquant_log_clear_maturity_bond_detail
 title: fiims-clear 到期券持仓查询债券资料失败
 steps: []
 finding:
+  source_refs:
+    - "fiims_clear @ 62702f903470 · BondPositionMonitorTodayServiceImpl.java:116-130（处理到期券，调 queryBondDetail）"
+    - "下游：rdiInfoInitFeign.queryBondDetail（rdi-info-init 服务，返回 retCode）"
+  impact: "到期券持仓处理跳过该债券（第 127 行 continue），不中断整批清算。但被跳过的持仓未做提前还本/到期处理。当前同券持仓总数不能代表当时跳过数，需对照实际处理集合、持仓主键及随后成功记录才能给出漏处理数。需事后补处理。"
+  cause_branches:
+    - id: A
+      name: 债券基础资料不存在
+      condition: "queryBondDetail 返回 retCode != 100001，债券在基础资料表中无记录"
+      source_logic: |
+        第 121-125 行：构造 BondBasisInfoVo（仅 bondCode），调 rdiInfoInitFeign.queryBondDetail。
+        若债券资料表中无该 bondCode，retCode 非 100001，第 126 行 log.error 后 continue 跳过。
+      entry_evidence: "查同链路日志 '获取债券：{bondCode} 相关信息失败'，提取 bondCode"
+    - id: B
+      name: rdi-info-init 服务异常或返回错误码
+      condition: "债券资料存在但服务返回非 100001（服务异常/数据加载失败）"
+      source_logic: |
+        queryBondDetail 是 Feign 调用，若 rdi-info-init 服务异常、数据库连接失败、或内部逻辑返回其他错误码，
+        retCode 非 100001。需查 rdi-info-init 服务日志确认具体原因。
+      entry_evidence: "retCode 非 100001 且非'记录不存在'类码 → 查 rdi-info-init 服务日志"
+    - id: C
+      name: bondCode 为空或格式错误
+      condition: "持仓记录的 bondCode 字段为空或非法"
+      source_logic: |
+        bondCode 来自 sysPosition.getBondCode()（第 122 行），若持仓表该字段为空，
+        queryBondDetail 查不到资料返回错误码。
+      entry_evidence: "查同链路日志 bondCode 值是否为空"
+  queries:
+    - id: 1
+      title: 确认债券基础资料是否存在
+      purpose: 用报错 bondCode 查债券基础信息表，确认资料是否缺失（原因 A）
+      readonly: true
+      precondition: "从日志提取到 bondCode 后才跑"
+      sql: |
+        SELECT BOND_CODE, BOND_SHORT_NAME, APPROVAL_STATUS, MATURITY_DATE
+        FROM BOND_BASIS_INFO
+        WHERE BOND_CODE = :bondCode
+      params_hint:
+        bondCode: "从同链路日志 '获取债券：...相关信息失败' 提取债券代码"
+      interpretation:
+        returned_0: "债券资料不存在 → 可能原因 A。单条基础资料只说明当前不存在，需核对调用时点、审批状态和 Feign 原始回包，零行不能直接要求补录"
+        returned_1: "当前资料存在，仍需区分历史资料与调用异常，查 rdi-info-init 服务日志确认为何返回错误码。核对调用时点和审批状态"
+    - id: 2
+      title: 确认持仓表中该债券的到期记录
+      purpose: 查清算持仓表，确认被跳过的到期券持仓范围
+      readonly: true
+      depends_on: [1]
+      sql: |
+        SELECT BOND_CODE, COUNT(*) AS position_count
+        FROM BOND_POSITION_MONITOR_TODAY
+        WHERE BOND_CODE = :bondCode
+        GROUP BY BOND_CODE
+      params_hint:
+        bondCode: "同 SQL ①"
+      interpretation:
+        returned_rows: "同券持仓数是候选范围。需对照实际处理集合、持仓主键及随后成功记录才能给出漏处理数，不能直接用持仓数当跳过数"
   pending:
-    - "确认受影响的债券、持仓和资料服务响应。"
+    - "第一步：在同链路日志搜 '获取债券：...相关信息失败'，提取 bondCode"
+    - "第二步：跑 SQL ① 确认债券资料是否存在；存在则查 rdi-info-init 服务日志（原因 B）"
   recovery:
-    - "从原到期处理入口核对该债券资料可查询、之前跳过的持仓已按预期处理。"
+    - "原因 A（资料缺失）：补录债券基础资料到 BOND_BASIS_INFO，确认 APPROVAL_STATUS 和 MATURITY_DATE 正确。核对调用时点和审批状态"
+    - "原因 B（服务异常）：查 rdi-info-init 服务日志定位具体错误，修复后对跳过的持仓补跑到期处理。防止重复入账"
+    - "原因 C（bondCode 空）：核对持仓表 BOND_CODE 字段来源，修正数据"
+    - "验证：补跑后确认该债券的 queryBondDetail 返回 100001，持仓完成到期/还本处理。复核到期和还本处理结果，防止重复入账"
 default:
-  root: "到期券持仓处理调用 queryBondDetail 后，收到的响应码不是 100001。当前循环跳过该持仓，继续处理后续记录；具体失败原因需核对下游响应。"
+  root: "到期券持仓处理调用 rdiInfoInitFeign.queryBondDetail 后，收到的响应码不是 100001。当前循环跳过该持仓（continue），继续处理后续记录。直接原因有三种：① 债券基础资料不存在；② rdi-info-init 服务异常或返回错误码；③ bondCode 为空或格式错误。"
   action:
-    - "按日志中的债券代码和任务时间确认受影响的持仓，沿同次调用核对债券资料服务的响应码与错误详情。"
-    - "根据下游响应确认是债券资料不全、请求参数不符还是服务处理失败，修复后先验证该债券的资料查询成功。"
-    - "复核同一批次哪些持仓已处理、哪些被跳过。需要补处理时，按现有流程核定范围，再核对到期或还本后的持仓结果。"
+    - "【第一步·查日志】在同链路日志搜 '获取债券：...相关信息失败'，提取 bondCode。"
+    - "【第二步·判因】跑 SQL ① 查 BOND_BASIS_INFO：不存在 → 原因 A；存在 → 原因 B，查 rdi-info-init 服务日志。"
+    - "【原因 A·补资料】补录债券基础资料到 BOND_BASIS_INFO，确认 APPROVAL_STATUS/MATURITY_DATE。"
+    - "【原因 B·查服务】查 rdi-info-init 服务日志定位具体错误，修复后补跑。"
+    - "【验证】补跑后确认 queryBondDetail 返回 100001，持仓完成到期处理；跑 SQL ② 核对被跳过的持仓范围。"

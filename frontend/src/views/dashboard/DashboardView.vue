@@ -1,749 +1,386 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import { ApartmentOutlined, BarChartOutlined, FireOutlined, LineChartOutlined, TableOutlined, AlertOutlined, CheckCircleOutlined, CloseCircleOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons-vue'
 import type { EChartsOption } from 'echarts'
-import {
-  MedicineBoxOutlined,
-  ReloadOutlined,
-  RightOutlined,
-  TableOutlined,
-} from '@ant-design/icons-vue'
-
 import { getRules } from '@/api/meta'
-import { getDiagnoses, getDiagnosisStats } from '@/api/diagnoses'
-import { ApiError } from '@/api/client'
-import BaseChart, { type ChartDatum } from '@/components/BaseChart.vue'
+import { getDiagnosisStats } from '@/api/diagnoses'
+import BaseChart from '@/components/BaseChart.vue'
 import PageHeader from '@/components/PageHeader.vue'
-import StateBlock from '@/components/StateBlock.vue'
-import StatusTag from '@/components/StatusTag.vue'
-import { SOURCE_LABELS } from '@/constants/sources'
+import MonitorMetrics from '@/components/MonitorMetrics.vue'
+import { REALTIME_SOURCE_LABELS, SOURCE_LABELS } from '@/constants/sources'
 import { formatBusinessDate, formatPercent } from '@/utils/diagnosis'
-import { diagnosisClassLabel, ruleTypeLabel } from '@/utils/label'
-import type { BusinessLine, DiagLogItem, DiagStats, RulesResponse } from '@/types/contract'
+import { categoryLabel, lastDays, localDay, precedingPeriod } from '@/utils/monitoring'
+import { ruleTypeLabel } from '@/utils/label'
+import { usePlatformStore } from '@/stores/platform'
+import type { DiagStats, RuleItem } from '@/types/contract'
 
+const route = useRoute()
 const router = useRouter()
-const rules = ref<RulesResponse | null>(null)
-const rulesLoading = ref(false)
-const rulesError = ref('')
-const stats = ref<DiagStats | null>(null)
-const statsLoading = ref(false)
-const statsError = ref('')
-const recent = ref<DiagLogItem[]>([])
-const recentLoading = ref(false)
-const recentError = ref('')
+const platform = usePlatformStore()
+const rules = ref<RuleItem[]>([])
+const stats = ref<DiagStats>()
+const loading = ref(false)
+const error = ref('')
 const lastUpdated = ref('')
-const line = ref<BusinessLine>('all')
-const lineOptions: Array<{ value: BusinessLine; label: string }> = [
-  { value: 'all', label: '总览' },
-  { value: 'metal', label: '贵金属' },
-  { value: 'ficc', label: '固收' },
-]
-const range = ref<'all' | '7' | '30' | 'custom'>('all')
-const customDates = ref<[string, string]>(['', ''])
-const dateError = ref('')
-const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-let rulesGeneration = 0
-let statsGeneration = 0
-let recentGeneration = 0
+const colors = ['#50efac', '#ffc369', '#c3a0ff', '#ff899e', '#5ae6ef', '#e3ed7d']
+const custom = computed<[string, string] | undefined>(() => {
+  const { start_date: start, end_date: end } = route.query
+  if (typeof start === 'string' && typeof end === 'string' && /^\d{8}$/.test(start) && /^\d{8}$/.test(end) && start <= end) return [start, end]
+  return undefined
+})
+const interval = ref<[string, string]>(lastDays(7))
+const previous = ref<DiagStats>()
+const comparison = computed(() => precedingPeriod(interval.value))
+const dayCount = computed(() => {
+  const [first, last] = interval.value.map(day => Date.parse(formatBusinessDate(day)))
+  return Math.round((last - first) / 86400000) + 1
+})
+const dailyAverage = computed(() => stats.value && dayCount.value ? stats.value.total / dayCount.value : 0)
+const lastRecorded = computed(() => stats.value?.by_date.filter(row => row.key && row.count > 0).slice(-1)[0]?.key)
+const rankTable = ref(false)
+const number = (count: number) => count.toLocaleString('zh-CN')
+const signed = (count: number) => (count > 0 ? '+' : '') + number(count)
+let generation = 0
 
-const refreshing = computed(() => statsLoading.value || recentLoading.value || rulesLoading.value)
-
-function localDate(date: Date) {
-  const year = date.getFullYear()
-  const month = String(date.getMonth() + 1).padStart(2, '0')
-  const day = String(date.getDate()).padStart(2, '0')
-  return `${year}${month}${day}`
+function chooseDates(value?: [string, string] | null) {
+  void router.replace({ name:'dashboard', query: value ? { start_date:value[0], end_date:value[1] } : {} })
 }
 
-const dateRange = computed(() => {
-  if (range.value === 'all') return { start: undefined, end: undefined }
-  if (range.value === 'custom') {
-    return { start: customDates.value[0] || undefined, end: customDates.value[1] || undefined }
+async function refresh() {
+  const request = ++generation
+  const dates = custom.value ?? lastDays(7)
+  if (dates.join() !== interval.value.join()) {
+    stats.value = undefined
+    previous.value = undefined
+    lastUpdated.value = ''
   }
-  const end = new Date()
-  const start = new Date()
-  start.setDate(end.getDate() - Number(range.value) + 1)
-  return { start: localDate(start), end: localDate(end) }
-})
-
-const rangeLabel = computed(() => {
-  if (range.value === 'all') return '全部时间'
-  if (range.value === 'custom') {
-    return `${formatBusinessDate(customDates.value[0])} 至 ${formatBusinessDate(customDates.value[1])}`
-  }
-  return `近 ${range.value} 天`
-})
-
-const kpis = computed(() => [
-  {
-    key: 'total',
-    label: '真实异常诊断',
-    value: stats.value?.total ?? '—',
-    hint: '已排除行情、持仓、资金等业务数据',
-    danger: false,
-  },
-  {
-    key: 'failed',
-    label: '诊断失败',
-    value: stats.value?.abnormal ?? '—',
-    hint: '诊断状态为 error 的记录',
-    danger: (stats.value?.abnormal ?? 0) > 0,
-  },
-  {
-    key: 'failure-rate',
-    label: '诊断失败率',
-    value: stats.value ? formatPercent(stats.value.abnormal_rate) : '—',
-    hint: '诊断失败数 / 真实异常诊断数',
-    danger: false,
-  },
-  {
-    key: 'escalated',
-    label: '实际 LLM 升级',
-    value: stats.value?.escalated ?? '—',
-    hint: '仅统计真实执行过升级路径的记录',
-    danger: false,
-  },
-])
-
-const trendRows = computed<ChartDatum[]>(() =>
-  (stats.value?.by_date ?? []).map((row) => ({ label: formatBusinessDate(row.key), value: row.count })),
-)
-const topTypeRows = computed<ChartDatum[]>(() =>
-  (stats.value?.top_types ?? []).map((row) => ({ label: ruleTypeLabel(row.key, rules.value?.rules), value: row.count })),
-)
-const classTotal = computed(() => (stats.value?.by_class ?? []).reduce((sum, row) => sum + row.count, 0))
-
-const chartBase = {
-  animation: !reduceMotion,
-  animationDuration: 180,
-  textStyle: { color: '#566174', fontFamily: 'Segoe UI, PingFang SC, Microsoft YaHei, sans-serif' },
-  tooltip: { trigger: 'axis' as const },
-}
-
-const trendChart = computed<EChartsOption>(() => ({
-  ...chartBase,
-  grid: { left: 48, right: 20, top: 20, bottom: 42 },
-  xAxis: {
-    type: 'category',
-    data: trendRows.value.map((row) => row.label),
-    boundaryGap: false,
-    axisLine: { lineStyle: { color: '#c9d1dc' } },
-    axisLabel: { hideOverlap: true, color: '#687386' },
-  },
-  yAxis: {
-    type: 'value',
-    minInterval: 1,
-    axisLabel: { color: '#687386' },
-    splitLine: { lineStyle: { color: '#edf0f4', type: 'solid' } },
-  },
-  series: [{
-    name: '真实异常诊断数',
-    type: 'line',
-    data: trendRows.value.map((row) => row.value),
-    smooth: false,
-    showSymbol: trendRows.value.length <= 12,
-    symbolSize: 8,
-    lineStyle: { width: 2, color: '#2a78d6' },
-    itemStyle: { color: '#2a78d6', borderColor: '#ffffff', borderWidth: 2 },
-    areaStyle: { color: '#2a78d6', opacity: 0.08 },
-  }],
-}))
-
-const topTypeChart = computed<EChartsOption>(() => ({
-  ...chartBase,
-  grid: { left: 116, right: 28, top: 20, bottom: 38 },
-  xAxis: {
-    type: 'value',
-    minInterval: 1,
-    axisLabel: { color: '#687386' },
-    splitLine: { lineStyle: { color: '#edf0f4', type: 'solid' } },
-  },
-  yAxis: {
-    type: 'category',
-    inverse: true,
-    data: topTypeRows.value.map((row) => row.label),
-    axisLabel: { color: '#566174', width: 100, overflow: 'truncate' },
-    axisLine: { lineStyle: { color: '#c9d1dc' } },
-  },
-  series: [{
-    name: '诊断数',
-    type: 'bar',
-    data: topTypeRows.value.map((row) => row.value),
-    barMaxWidth: 24,
-    itemStyle: { color: '#2a78d6', borderRadius: [0, 4, 4, 0] },
-  }],
-}))
-
-onMounted(() => {
-  void loadRules()
-  void loadData()
-})
-
-watch(range, (value) => {
-  dateError.value = ''
-  if (value !== 'custom') void loadData()
-})
-
-watch(line, () => {
-  void loadData()
-})
-
-function errorText(error: unknown, fallback: string) {
-  return error instanceof ApiError ? `${fallback}：${error.message}` : fallback
-}
-
-async function loadRules() {
-  const requestGeneration = ++rulesGeneration
-  rulesLoading.value = true
-  rulesError.value = ''
+  interval.value = dates
+  loading.value = true
+  error.value = ''
   try {
-    const response = await getRules()
-    if (requestGeneration !== rulesGeneration) return
-    rules.value = response
-  } catch (error) {
-    if (requestGeneration !== rulesGeneration) return
-    rulesError.value = errorText(error, '规则信息加载失败')
-  } finally {
-    if (requestGeneration === rulesGeneration) rulesLoading.value = false
-  }
-}
-
-async function loadStats() {
-  const requestGeneration = ++statsGeneration
-  statsLoading.value = true
-  statsError.value = ''
-  try {
-    const response = await getDiagnosisStats(
-      dateRange.value.start, dateRange.value.end, line.value,
-    )
-    if (requestGeneration !== statsGeneration) return
+    const [response, prior] = await Promise.all([
+      getDiagnosisStats(...dates, platform.line),
+      getDiagnosisStats(...comparison.value, platform.line).catch(() => undefined),
+    ])
+    if (request !== generation) return
     stats.value = response
-    lastUpdated.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
-  } catch (error) {
-    if (requestGeneration !== statsGeneration) return
-    statsError.value = error instanceof ApiError && error.status === 503
-      ? `诊断结果存储未就绪或暂不可用：${error.message}`
-      : errorText(error, '统计数据加载失败')
+    previous.value = prior
+    lastUpdated.value = new Date().toLocaleTimeString('zh-CN', { hour12:false })
+  } catch {
+    if (request === generation) error.value = stats.value ? '刷新失败，仍显示上次统计结果' : '统计数据加载失败，请稍后重试'
   } finally {
-    if (requestGeneration === statsGeneration) statsLoading.value = false
+    if (request === generation) loading.value = false
   }
 }
+watch(() => route.fullPath, () => {
+  if (route.name === 'dashboard') void refresh()
+}, { immediate:true })
+onMounted(async () => {
+  try { rules.value = (await getRules(platform.platform)).rules } catch { rules.value = [] }
+})
 
-async function loadRecent() {
-  const requestGeneration = ++recentGeneration
-  recentLoading.value = true
-  recentError.value = ''
-  try {
-    const response = await getDiagnoses({
-      anomaly_only: true,
-      line: line.value,
-      start_date: dateRange.value.start,
-      end_date: dateRange.value.end,
-      limit: 6,
-    })
-    if (requestGeneration !== recentGeneration) return
-    recent.value = response.items
-    lastUpdated.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
-  } catch (error) {
-    if (requestGeneration !== recentGeneration) return
-    recentError.value = errorText(error, '最新异常加载失败')
-  } finally {
-    if (requestGeneration === recentGeneration) recentLoading.value = false
+function drill(filters: Record<string, string | undefined> = {}) {
+  if (!stats.value || loading.value) return
+  void router.push({ name:'realtime', query: {
+    view:'history', anomaly_only:'true', start_date:interval.value?.[0], end_date:interval.value?.[1], ...filters,
+  } })
+}
+const peak = computed(() => days.value.reduce<typeof days.value[number] | undefined>(
+  (best, row) => !best || row.count > best.count ? row : best, undefined))
+const topShare = computed(() => {
+  if (!stats.value?.total || !types.value.length) return ''
+  const top = types.value.slice(0, 3)
+  const share = top.reduce((sum,row) => sum + row.count, 0) / stats.value.total
+  return '前 ' + top.length + ' 项占 ' + formatPercent(share)
+})
+const comparisonNote = computed(() => {
+  if (!previous.value || !stats.value) return loading.value ? '正在比较' : '前期数据不可用'
+  if (!previous.value.total) return '前期无记录'
+  const diff = stats.value.total - previous.value.total
+  const percent = Math.abs(diff / previous.value.total * 100).toFixed(1)
+  return '前期 ' + number(previous.value.total) + ' 条 · ' + (diff === 0 ? '持平' : (diff > 0 ? '↑ ' : '↓ ') + percent + '%')
+})
+const metrics = computed(() => {
+  const top = rankRows.value[0]
+  const focus = sources.value[0]
+  const total = stats.value?.total
+  return [
+    { key:'total', icon:AlertOutlined, label:'异常诊断', value:total, color:colors[0], hint:'查看本期异常诊断记录', note:comparisonNote.value },
+    { key:'peak', icon:LineChartOutlined, label:'单日峰值', value:peak.value?.count, color:colors[1], hint:'查看峰值当天的记录',
+      note:peak.value?.key ? formatBusinessDate(peak.value.key) : '暂无记录' },
+    { key:'first', icon:FireOutlined, label:'最高频问题', value:top?.value, color:colors[3], hint:top?.label || '暂无记录',
+      note:top?.label || '暂无记录' },
+    { key:'source', icon:ApartmentOutlined, label:'首要来源占比', value:focus && total ? formatPercent(focus.value / total) : undefined,
+      color:colors[2], hint:focus?.label || '暂无来源统计', note:focus?.label || '暂无来源统计' },
+  ]
+})
+function metricClick(key: string) {
+  if (key === 'first') selectType(0)
+  else if (key === 'peak' && peak.value?.key) drill({start_date:peak.value.key, end_date:peak.value.key})
+  else if (key === 'source' && sources.value[0]) drill({source:sources.value[0].key})
+  else drill()
+}
+
+const days = computed(() => {
+  const rows = (stats.value?.by_date ?? []).filter(row => row.key && /^\d{8}$/.test(row.key))
+  if (!interval.value || !rows.length) return rows
+  const [start, end] = interval.value
+  const cursor = new Date(formatBusinessDate(start) + 'T12:00:00')
+  const counts = new Map(rows.map(row => [row.key, row.count]))
+  const result = []
+  // 默认区间补齐无记录的日期，避免跨日连线误导。超长区间仅显示有记录的业务日。
+  while (localDay(cursor) <= end) {
+    if (result.length >= 366) return rows
+    const key = localDay(cursor)
+    result.push({ key, count:counts.get(key) ?? 0 })
+    cursor.setDate(cursor.getDate() + 1)
   }
+  return result
+})
+const trendRows = computed(() => days.value.map(row => ({ label:formatBusinessDate(row.key), value:row.count })))
+const types = computed(() => stats.value?.top_types ?? [])
+const rankRows = computed(() => types.value.map(row => ({ label:ruleTypeLabel(row.key, rules.value), value:row.count })))
+const categoryColors: Record<string, string> = {
+  biz:colors[1], technical:colors[2], other:colors[0], noise:colors[4], unknown:colors[3],
 }
-
-async function loadData() {
-  await Promise.all([loadStats(), loadRecent()])
-}
-
-function refreshAll() {
-  void loadRules()
-  void loadData()
-}
-
-function applyCustomRange() {
-  const [start, end] = customDates.value
-  if (!start || !end) {
-    dateError.value = '请选择完整的起止日期'
-    return
+const groups = computed(() => {
+  const rows = stats.value?.by_category ?? stats.value?.by_class ?? []
+  if (!rows.length) return []
+  const counts = new Map<string, number>()
+  for (const row of rows) {
+    const key = row.key === 'ora' ? 'technical' : row.key || 'unknown'
+    counts.set(key, (counts.get(key) ?? 0) + row.count)
   }
-  if (start > end) {
-    dateError.value = '开始日期不能晚于结束日期'
-    return
-  }
-  dateError.value = ''
-  void loadData()
+  // 始终按同样的顺序比较两个平台，补全本期数量为零的主分类。
+  const keys = new Set(['biz', 'technical', 'other', ...counts.keys()])
+  return Array.from(keys, key => {
+    const value = counts.get(key) ?? 0
+    const share = value / (stats.value?.total || 1)
+    return { key, value, label:categoryLabel(key), color:categoryColors[key] ?? colors[5],
+      percent:formatPercent(share, share === 0 || share === 1 ? 0 : 1) }
+  })
+})
+const priorSources = computed(() => new Map(previous.value?.by_source?.map(row => [row.key, row.count])))
+const sources = computed(() => (stats.value?.by_source ?? []).map((row, i) => ({
+  delta:previous.value?.total && previous.value.by_source ? row.count - (priorSources.value.get(row.key) ?? 0) : undefined,
+  key:row.key || '', value:row.count, color:colors[i % colors.length],
+  label:REALTIME_SOURCE_LABELS[row.key ?? ''] ?? SOURCE_LABELS[row.key ?? ''] ?? ruleTypeLabel(row.key, rules.value),
+})))
+function selectDay(index: number) {
+  const day = days.value[index]?.key
+  if (day) drill({ start_date:day, end_date:day })
+}
+function selectType(index: number) {
+  if (types.value[index]) drill({ diag_type:types.value[index].key || '__missing__' })
 }
 
-function openHistory(id: number) {
-  void router.push({ name: 'history', query: { id: String(id) } })
+const base = {
+  animation: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
+  animationDuration:350,
+  textStyle:{ color:'#d4d6e1', fontFamily:'Segoe UI, Microsoft YaHei, sans-serif' },
+  tooltip:{ trigger:'axis' as const, confine:true, renderMode:'richText' as const, backgroundColor:'#27272d',
+    borderColor:'#45454c', textStyle:{ color:'#f5f5f6' } },
 }
+const trend = computed<EChartsOption>(() => ({
+  ...base,
+  grid:{ top:33, left:48, right:30, bottom:34 },
+  xAxis:{ type:'category', boundaryGap:days.value.length <= 10, data:trendRows.value.map(row => row.label),
+    axisLabel:{ color:'#d4d6e1', hideOverlap:true, formatter:(label:string) => interval.value && days.value.length <= 31 ? label.slice(5).replace('-', '/') : label },
+    axisLine:{ show:false }, axisTick:{ show:false } },
+  yAxis:{ type:'value', minInterval:1, splitNumber:4, axisLabel:{ color:'#c7cada' },
+    splitLine:{ lineStyle:{ type:'dashed', color:'#333339' } } },
+  series:[{
+    type:'line', name:'异常诊断', smooth:0.27, smoothMonotone:'x', symbol:'circle',
+    symbolSize:days.value.length <= 12 ? 8 : 5, showAllSymbol:true,
+    itemStyle:{ color:colors[0], borderColor:'#153b31', borderWidth:2 },
+    lineStyle:{ width:3, color:colors[0], shadowBlur:10, shadowColor:'rgba(80,239,172,.25)' },
+    markLine: days.value.length > 1 ? {
+      silent:true, symbol:'none', lineStyle:{ color:'#abb4c8', width:1, type:'dashed' },
+      label:{ show:false }, data:[{yAxis:dailyAverage.value}],
+    } : undefined,
+    label: { show:days.value.length <= 10, position:'top', distance:8, color:'#e5fff5', backgroundColor:'#151619', padding:[2,3], borderRadius:4,
+      fontSize:12, formatter: params => number(Number(params.value)) },
+    areaStyle:{ color:{ type:'linear', x:0, y:0, x2:0, y2:1,
+      colorStops:[{offset:0,color:'rgba(65,237,165,.35)'},{offset:1,color:'rgba(113,233,186,.015)'}] } },
+    data:trendRows.value.map(row => row.value),
+  }],
+}))
 </script>
 
 <template>
-  <div class="page-shell">
-    <PageHeader
-      title="运维总览"
-      description="先了解服务与诊断态势，再进入具体异常。所有指标均来自现有诊断日志，不展示尚未接入的处置数据。"
-    >
+  <div class="page-shell overview monitor-view">
+    <PageHeader title="运维总览">
       <template #extra>
-        <a-button @click="$router.push('/batch')"><TableOutlined /> 批量回放</a-button>
-        <a-button type="primary" @click="$router.push('/diagnose')"><MedicineBoxOutlined /> 开始诊断</a-button>
+        <div class="date-tools">
+          <a-range-picker :value="interval" :allow-clear="!!custom" popup-class-name="monitor-calendar"
+            value-format="YYYYMMDD" format="YYYY-MM-DD" title="按业务日期筛选，清除自定义日期恢复近 7 天" @change="chooseDates" />
+          <button type="button" class="monitor-refresh" :disabled="loading" aria-label="刷新总览" title="刷新总览" @click="refresh">
+            <ReloadOutlined :spin="loading" />
+          </button>
+        </div>
       </template>
     </PageHeader>
-
-    <section class="overview-filter surface-card" aria-label="总览筛选">
-      <div class="range-controls">
-        <span class="filter-caption">业务条线</span>
-        <a-radio-group v-model:value="line" option-type="button" button-style="solid">
-          <a-radio-button v-for="opt in lineOptions" :key="opt.value" :value="opt.value">
-            {{ opt.label }}
-          </a-radio-button>
-        </a-radio-group>
-        <span class="filter-divider" aria-hidden="true"></span>
-        <span class="filter-caption">统计范围</span>
-        <a-radio-group v-model:value="range" option-type="button" button-style="solid">
-          <a-radio-button value="all">全部</a-radio-button>
-          <a-radio-button value="7">近 7 天</a-radio-button>
-          <a-radio-button value="30">近 30 天</a-radio-button>
-          <a-radio-button value="custom">自定义</a-radio-button>
-        </a-radio-group>
-        <template v-if="range === 'custom'">
-          <a-range-picker
-            v-model:value="customDates"
-            value-format="YYYYMMDD"
-            format="YYYY-MM-DD"
-            :allow-clear="false"
-          />
-          <a-button type="primary" @click="applyCustomRange">应用</a-button>
-        </template>
-        <span v-if="dateError" class="date-error" role="alert">{{ dateError }}</span>
-      </div>
-      <div class="refresh-info">
-        <span>{{ rangeLabel }}<template v-if="lastUpdated"> · 更新于 {{ lastUpdated }}</template></span>
-        <a-button type="text" :loading="refreshing" aria-label="刷新总览" @click="refreshAll"><ReloadOutlined /></a-button>
-      </div>
-    </section>
-
-    <a-alert
-      v-if="statsError"
-      type="warning"
-      show-icon
-      :message="statsError"
-      :description="stats ? '当前仍显示上次成功加载的数据。' : '统计数据暂不可用，不会用数字 0 代替未知值。'"
-      class="overview-alert"
-    >
-      <template #action><a-button size="small" @click="loadStats">重试</a-button></template>
-    </a-alert>
-
-    <section class="metric-grid" :class="{ 'is-refreshing': statsLoading && stats }" aria-label="关键指标">
-      <a-card v-for="metric in kpis" :key="metric.key" class="metric-card">
-        <a-skeleton v-if="statsLoading && !stats" active :paragraph="false" :title="{ width: '45%' }" />
-        <template v-else>
-          <span class="metric-label">{{ metric.label }}</span>
-          <strong :class="{ 'metric-danger': metric.danger }">{{ typeof metric.value === 'number' ? metric.value.toLocaleString('zh-CN') : metric.value }}</strong>
-          <p>{{ metric.hint }}</p>
-        </template>
-      </a-card>
-    </section>
-
-    <div class="charts-grid">
-      <a-card title="真实异常诊断趋势">
-        <BaseChart
-          :option="trendChart"
-          title="真实异常诊断趋势"
-          :rows="trendRows"
-          series-name="诊断数"
-          :loading="statsLoading"
-          :height="292"
-        />
-      </a-card>
-      <a-card title="高频问题 TOP">
-        <BaseChart
-          :option="topTypeChart"
-          title="高频问题 TOP"
-          :rows="topTypeRows"
-          series-name="诊断数"
-          :loading="statsLoading"
-          :height="292"
-        />
-      </a-card>
+    <div class="scope">
+      <span>{{ custom ? '自定义业务日期' : '近 7 天' }} · 含手动诊断{{ platform.isIquant ? '' : '和回放' }} · 对比 {{ formatBusinessDate(comparison[0]) }} 至 {{ formatBusinessDate(comparison[1]) }}</span>
+      <span v-if="lastUpdated">{{ interval[0] <= localDay() && interval[1] >= localDay() ? '含今日未完数据 · ' : '' }}更新于 {{ lastUpdated }}</span>
     </div>
-
-    <div class="overview-bottom">
-      <a-card>
-        <template #title>最新真实异常</template>
-        <template #extra>
-          <a-button type="link" @click="$router.push({ name: 'history', query: { anomaly_only: 'true' } })">
-            查看全部 <RightOutlined />
-          </a-button>
-        </template>
-        <StateBlock
-          :loading="recentLoading && !recent.length"
-          :error="recent.length ? '' : recentError"
-          :empty="!recent.length && !recentError"
-          empty-text="当前范围内没有真实异常诊断记录"
-          @retry="loadRecent"
-        >
-          <a-alert v-if="recentError" type="warning" show-icon :message="recentError" class="inline-alert" />
-          <div class="anomaly-list">
-            <button v-for="record in recent" :key="record.id" type="button" class="anomaly-row" @click="openHistory(record.id)">
-              <span class="anomaly-main">
-                <span class="anomaly-topline">
-                  <strong>{{ ruleTypeLabel(record.diag_type, rules?.rules) }}</strong>
-                  <span>{{ SOURCE_LABELS[record.source ?? ''] ?? record.source ?? '未知来源' }}</span>
-                </span>
-                <span class="anomaly-root">{{ record.root_cause || record.error_text || '暂无根因摘要' }}</span>
-                <span class="anomaly-meta">#{{ record.id }} · {{ formatBusinessDate(record.business_date) }}</span>
-              </span>
-              <span class="anomaly-side">
-                <StatusTag
-                  :status="record.diag_status"
-                  :label="record.diag_status === 'success' ? '诊断完成' : '诊断失败'"
-                  :tone="record.diag_status === 'success' ? 'success' : 'error'"
-                />
-                <RightOutlined class="row-arrow" />
-              </span>
+    <a-alert v-if="error" type="warning" show-icon :message="error">
+      <template #action><a-button size="small" @click="refresh">重试</a-button></template>
+    </a-alert>
+    <MonitorMetrics :metrics="metrics" :loading="loading" @select="metricClick" />
+    <div v-if="stats || loading" class="charts">
+      <section>
+        <h2>异常趋势 <small v-if="days.length > 1" class="mean">日均 {{ dailyAverage.toFixed(1) }} 条</small></h2>
+        <BaseChart :option="trend" :rows="trendRows" title="异常趋势" :loading="loading" :height="260"
+          empty-text="当前范围暂无带业务日期的异常" @select="selectDay" />
+        <p v-if="lastRecorded && lastRecorded < interval[1]" class="gap-warning">最近有记录的业务日为 {{ formatBusinessDate(lastRecorded) }}，之后未收到异常记录。</p>
+      </section>
+      <section>
+        <h2>高频问题 <small>{{ topShare }}</small></h2>
+        <button v-if="rankRows.length" class="rank-toggle" @click="rankTable = !rankTable">
+          <TableOutlined v-if="!rankTable" /><BarChartOutlined v-else />{{ rankTable ? '查看图表' : '数据表' }}
+        </button>
+        <a-skeleton v-if="!stats && loading" active />
+        <a-empty v-else-if="!rankRows.length" description="当前范围暂无诊断类型" />
+        <div v-else class="ranking" :class="{ 'as-table':rankTable }">
+          <div v-if="rankTable" class="rank-head"><span>排名</span><span>问题类型</span><span>记录数</span><span>占比</span></div>
+          <button v-for="(row, i) in rankRows" :key="i" type="button" :title="row.label"
+            :style="{ '--rank':colors[i % colors.length] }" @click="selectType(i)">
+            <b>{{ String(i+1).padStart(2,'0') }}</b>
+            <span class="rank-name">{{ row.label }}</span>
+            <strong>{{ number(row.value) }}</strong>
+            <small>{{ formatPercent(row.value / (stats?.total || 1)) }}</small>
+            <span v-if="!rankTable" class="rank-line"><i :style="{ width: row.value / rankRows[0].value * 100 + '%' }"></i></span>
+          </button>
+        </div>
+      </section>
+      <section>
+        <h2>异常分类</h2>
+        <a-skeleton v-if="!stats && loading" active />
+        <a-empty v-else-if="!groups.length" description="当前范围暂无分类数据" />
+        <div v-else class="category-panel">
+          <div class="composition" aria-label="各类异常占比">
+            <button v-for="row in groups.filter(group => group.value)" :key="row.key" type="button"
+              :title="row.label + ' · ' + row.percent" :aria-label="row.label + ' ' + row.percent"
+              :style="{flex:row.value, background:row.color}" @click="drill({category:row.key})"></button>
+          </div>
+          <div class="legend">
+            <button v-for="row in groups" :key="row.key" type="button" :disabled="!row.value"
+              :style="{ '--category':row.color }" @click="drill({category:row.key})">
+              <span><i></i>{{ row.label }}</span>
+              <strong>{{ row.percent }}</strong>
+              <small>{{ row.value.toLocaleString('zh-CN') }} 条</small>
             </button>
           </div>
-        </StateBlock>
-      </a-card>
-
-      <div class="side-stack">
-        <a-card title="诊断分类">
-          <a-empty v-if="!classTotal && !statsLoading" description="当前范围暂无分类数据" />
-          <div v-else class="class-list">
-            <div v-for="row in stats?.by_class ?? []" :key="row.key ?? 'unknown'" class="class-row">
-              <div class="class-label"><span>{{ diagnosisClassLabel(row.key) }}</span><strong>{{ row.count }}</strong></div>
-              <div class="class-meter">
-                <a-progress
-                  :percent="classTotal ? Math.round(row.count / classTotal * 100) : 0"
-                  :show-info="false"
-                  :stroke-width="7"
-                  stroke-color="#2a78d6"
-                  trail-color="#edf1f6"
-                />
-                <span>{{ classTotal ? formatPercent(row.count / classTotal, 0) : '—' }}</span>
-              </div>
-            </div>
-          </div>
-        </a-card>
-
-        <a-card title="规则与标注">
-          <StateBlock :loading="rulesLoading && !rules" :error="rulesError" @retry="loadRules">
-            <dl class="rules-summary">
-              <div><dt>规则类型</dt><dd>{{ rules?.total ?? '—' }}</dd></div>
-              <div><dt>噪音关键词</dt><dd>{{ rules?.noise_keywords.length ?? '—' }}</dd></div>
-              <div><dt>已人工标注</dt><dd>{{ stats?.annotated ?? '—' }}</dd></div>
-            </dl>
-            <p class="coverage-copy">{{ rules?.coverage || '暂无规则覆盖说明' }}</p>
-          </StateBlock>
-        </a-card>
-      </div>
+        </div>
+      </section>
+      <section>
+        <h2>异常来源 <small>{{ platform.isIquant ? '按采集时的日志类型或事件来源' : '按记录来源' }}</small></h2>
+        <a-skeleton v-if="!stats && loading" active />
+        <a-empty v-else-if="!sources.length" :description="stats?.by_source ? '当前范围暂无来源数据' : '后端未返回来源分布，请检查服务版本'" />
+        <div v-else class="sources">
+          <div class="source-head"><span>来源</span><span>本期</span><span>占比</span><span>较前期</span></div>
+          <button v-for="row in sources" :key="row.key" type="button" :title="row.label" @click="drill({source:row.key})">
+            <span class="source-name"><i :style="{background:row.color}"></i>{{ row.label }}</span>
+            <strong>{{ row.value.toLocaleString('zh-CN') }}</strong>
+            <small>{{ formatPercent(row.value / (stats?.total || 1)) }}</small>
+            <span class="delta" :class="{ more:(row.delta ?? 0) > 0, less:(row.delta ?? 0) < 0 }">{{ row.delta == null ? '—' : signed(row.delta) }}</span>
+          </button>
+        </div>
+      </section>
+    </div>
+    <div v-if="stats" class="quality">
+      <h2>诊断执行</h2>
+      <button type="button" :disabled="!stats.total" @click="drill({diag_status:'success'})"><CheckCircleOutlined />诊断成功率 <strong>{{ stats.total ? formatPercent(1 - stats.abnormal_rate) : '—' }}</strong></button>
+      <button type="button" @click="drill({diag_status:'error'})"><CloseCircleOutlined />诊断失败 <strong>{{ number(stats.abnormal) }}</strong></button>
+      <button type="button" @click="drill({escalated:'true'})"><ThunderboltOutlined />模型升级 <strong>{{ number(stats.escalated) }}</strong></button>
     </div>
   </div>
 </template>
 
 <style scoped>
-.overview-filter {
-  display: flex;
-  margin-bottom: 20px;
-  padding: 14px 16px;
-  gap: 16px;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.range-controls,
-.refresh-info {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-
-.filter-caption {
-  color: var(--text-secondary);
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.filter-divider {
-  width: 1px;
-  height: 22px;
-  background: var(--border-soft);
-}
-
-.refresh-info {
-  flex: none;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.date-error {
-  color: var(--danger);
-  font-size: 12px;
-}
-
-.overview-alert,
-.inline-alert {
-  margin-bottom: 16px;
-}
-
-.metric-grid {
-  display: grid;
-  margin-bottom: 20px;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
-}
-
-.metric-card {
-  position: relative;
-  overflow: hidden;
-}
-
-.metric-card::before {
-  position: absolute;
-  top: 0;
-  right: 0;
-  left: 0;
-  height: 3px;
-  background: var(--brand);
-  opacity: 0.75;
-  content: '';
-}
-
-.metric-label {
-  display: block;
-  margin-bottom: 10px;
-  color: var(--text-secondary);
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.metric-card strong {
-  display: block;
-  margin-bottom: 10px;
-  color: var(--text-primary);
-  font-size: clamp(28px, 3vw, 36px);
-  font-weight: 650;
-  line-height: 1.1;
-  letter-spacing: -0.03em;
-}
-
-.metric-card strong.metric-danger {
-  color: var(--danger);
-}
-
-.metric-card p {
-  min-height: 34px;
-  margin-bottom: 0;
-  color: var(--text-muted);
-  font-size: 11px;
-  line-height: 1.55;
-}
-
-.charts-grid {
-  display: grid;
-  margin-bottom: 20px;
-  grid-template-columns: minmax(0, 1.35fr) minmax(360px, 0.85fr);
-  gap: 20px;
-}
-
-.overview-bottom {
-  display: grid;
-  grid-template-columns: minmax(0, 1.35fr) minmax(320px, 0.85fr);
-  gap: 20px;
-  align-items: start;
-}
-
-.side-stack {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 20px;
-}
-
-.anomaly-list {
-  margin: -8px 0;
-}
-
-.anomaly-row {
-  display: flex;
-  width: 100%;
-  padding: 15px 4px;
-  gap: 16px;
-  align-items: center;
-  color: var(--text-primary);
-  text-align: left;
-  background: transparent;
-  border: 0;
-  border-bottom: 1px solid var(--border-soft);
-  cursor: pointer;
-}
-
-.anomaly-row:last-child {
-  border-bottom: 0;
-}
-
-.anomaly-row:hover {
-  background: #fafcff;
-}
-
-.anomaly-main {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-}
-
-.anomaly-topline {
-  display: flex;
-  margin-bottom: 6px;
-  gap: 10px;
-  align-items: baseline;
-}
-
-.anomaly-topline strong {
-  font-size: 14px;
-}
-
-.anomaly-topline > span,
-.anomaly-meta {
-  color: var(--text-muted);
-  font-size: 11px;
-}
-
-.anomaly-root {
-  margin-bottom: 7px;
-  overflow: hidden;
-  color: var(--text-secondary);
-  font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.anomaly-side {
-  display: flex;
-  flex: none;
-  gap: 12px;
-  align-items: center;
-}
-
-.row-arrow {
-  color: #8a96a8;
-}
-
-.class-list {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.class-label,
-.class-meter {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.class-label {
-  margin-bottom: 7px;
-  color: var(--text-secondary);
-  font-size: 13px;
-}
-
-.class-label strong {
-  color: var(--text-primary);
-}
-
-.class-meter :deep(.ant-progress) {
-  min-width: 0;
-  flex: 1;
-  margin: 0;
-}
-
-.class-meter > span {
-  width: 38px;
-  color: var(--text-muted);
-  font-size: 12px;
-  text-align: right;
-}
-
-.rules-summary {
-  display: grid;
-  margin: 0 0 14px;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 12px;
-}
-
-.rules-summary > div {
-  min-width: 0;
-}
-
-.rules-summary dt {
-  margin-bottom: 5px;
-  color: var(--text-muted);
-  font-size: 11px;
-}
-
-.rules-summary dd {
-  margin: 0;
-  color: var(--text-primary);
-  font-size: 22px;
-  font-weight: 600;
-}
-
-.coverage-copy {
-  margin: 0;
-  padding: 12px;
-  color: var(--text-secondary);
-  background: var(--surface-subtle);
-  border-radius: 8px;
-  font-size: 12px;
-  line-height: 1.65;
-}
-
-.is-refreshing {
-  opacity: 0.62;
-}
-
-@media (max-width: 1199px) {
-  .metric-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .charts-grid,
-  .overview-bottom {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-
-@media (max-width: 767px) {
-  .overview-filter {
-    align-items: flex-start;
-    flex-direction: column;
-  }
-
-  .refresh-info {
-    width: 100%;
-    justify-content: space-between;
-  }
-}
-
-@media (max-width: 640px) {
-  .metric-grid {
-    grid-template-columns: minmax(0, 1fr);
-    gap: 12px;
-  }
-
-  .metric-card p {
-    min-height: 0;
-  }
-
-  .anomaly-side :deep(.ant-tag) {
-    display: none;
-  }
+.overview :deep(.page-header) { margin-bottom:9px; align-items:center; gap:10px; }
+.overview :deep(.page-heading h1) {margin:0;}
+.overview :deep(.page-actions) { max-width:100%; }
+.date-tools,.scope,.quality,.quality button { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+.date-tools { max-width:100%; }
+.date-tools .ant-picker { width:250px; background:#1a1c21; border-color:#393c44; border-radius:11px; }
+button { color:var(--text-secondary); cursor:pointer; background:transparent; border:0; border-radius:8px; }
+button:hover { background:var(--surface-hover); color:var(--text-primary); }
+.scope { justify-content:space-between; margin-bottom:17px; gap:5px 15px; font-size:12px; color:#bec1ce; }
+.ant-alert { margin-bottom:16px; }
+.charts { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:16px; }
+section { background:var(--surface); border:1px solid var(--border); padding:19px 21px 16px; border-radius:16px; min-width:0; position:relative; }
+h2 { font-size:16px; font-weight:600; margin:0 0 14px; line-height:26px; }
+h2 small { font-size:12px; margin-left:7px; font-weight:400; color:#c0c4d1; }
+.mean::before { content:''; display:inline-block; width:15px; border-top:1px dashed #abb4c8; vertical-align:middle; margin-right:6px; }
+.gap-warning { color:var(--warning); font-size:12px; margin:6px 0 0; }
+.rank-toggle { position:absolute; right:20px; top:18px; padding:5px 7px; display:flex; gap:7px; align-items:center; font-size:14px; }
+.ranking { max-height:260px; overflow:auto; scrollbar-width:thin; scrollbar-color:#474850 transparent; }
+.ranking button,.rank-head { display:grid; grid-template-columns:29px minmax(0,1fr) 52px 53px; align-items:center; gap:5px 10px;
+  width:100%; min-height:52px; padding:7px 7px 8px 0; text-align:left; color:#edf0fa; font-size:13px; }
+.ranking b { font-size:12px; font-variant-numeric:tabular-nums; color:var(--rank); background:color-mix(in srgb,var(--rank) 10%,transparent);
+  border-radius:7px; padding:5px 0; text-align:center; grid-row:span 2; }
+.rank-name { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.ranking small { text-align:right; font-size:12px; color:#c0c4cf; }
+.rank-line { grid-column:2/-1; display:block; height:5px; background:#292c34; border-radius:6px; }
+.rank-line i { display:block; min-width:3px; border-radius:inherit; height:100%; background:linear-gradient(90deg,color-mix(in srgb,var(--rank) 58%,#252733),var(--rank)); }
+.rank-head { min-height:32px; font-size:12px; color:#adb3c3; border-bottom:1px solid var(--border); }
+.rank-head span:nth-last-child(-n+2) { text-align:right; }
+.as-table button { min-height:38px; }
+.as-table b { grid-row:auto; background:none; color:#babdc8; }
+.as-table .rank-name { white-space:normal; overflow-wrap:anywhere; }
+.quality { margin:16px 0 0; padding:12px 20px; border:1px solid var(--border); border-radius:14px; background:var(--surface); gap:8px 26px; }
+.quality h2 { font-size:14px; margin:0 auto 0 0; }
+.quality button { padding:6px 9px; font-size:13px; }
+.quality strong { color:white; }
+.quality :deep(.anticon) { color:var(--monitor-green); }
+.quality button:nth-of-type(2) :deep(.anticon) {color:#ff899e;}
+.quality button:last-child :deep(.anticon) {color:#c3a0ff;}
+.category-panel { display:flex; flex-direction:column; justify-content:center; min-height:190px; gap:22px; }
+.composition { display:flex; gap:4px; overflow:hidden; border-radius:8px; }
+.composition button { min-width:2px; height:16px; padding:0; border-radius:2px; }
+.composition button:hover { filter:brightness(1.18); }
+.legend { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+.legend button { display:flex; flex-direction:column; align-items:flex-start; padding:12px; gap:7px; border:1px solid transparent; color:#f5f6fc; }
+.legend button:enabled:hover { background:color-mix(in srgb,var(--category) 6%,transparent); border-color:color-mix(in srgb,var(--category) 30%,transparent); }
+.legend button:disabled { cursor:default; background:none; }
+.legend button:disabled strong { color:#c6c9d4; }
+.legend span { display:flex; align-items:center; gap:8px; font-size:14px; }
+.legend i { width:9px; height:9px; border-radius:3px; background:var(--category); }
+.legend strong { color:var(--category); font-size:clamp(22px,2vw,32px); font-weight:600; line-height:1.3; }
+.legend small,.sources small { font-size:13px; color:#c6c9d4; }
+.sources { max-height:220px; overflow:auto; }
+.sources button,.source-head { display:grid; width:100%; align-items:center; gap:10px; min-height:37px; text-align:right; padding:5px 7px; font-size:13px; color:#eef0f8;
+  grid-template-columns:minmax(100px,1fr) 54px 56px 66px; font-variant-numeric:tabular-nums; }
+.source-head { min-height:30px; color:#bfc4d2; font-size:12px; border-bottom:1px solid var(--border); }
+.source-head span:first-child,.source-name {text-align:left;}
+.source-name {display:flex; gap:9px; align-items:center; overflow-wrap:anywhere;}
+.source-name i {width:7px; height:7px; border-radius:50%; flex:none;}
+.delta {color:var(--text-secondary);}
+.more {color:#ff9b99;}
+.less {color:#65edb3;}
+strong { text-align:right; font-weight:600; font-variant-numeric:tabular-nums; }
+@media(max-width:1150px){section{padding:16px;} .legend button{padding:8px;} .sources button{gap:7px;} }
+@media(max-width:900px){.charts{grid-template-columns:1fr;} }
+@media(max-width:640px){
+  .overview :deep(.page-header) {align-items:flex-start;}
+  .date-tools { display:flex; width:100%; flex-wrap:nowrap; }
+  .date-tools .ant-picker { flex:1; min-width:0; }
+  .quality { padding:12px; gap:6px; }
+  .quality h2 {width:100%;}
+  .quality button {padding:5px 0; font-size:12px; gap:4px; margin-right:8px;}
+  .rank-toggle {right:12px; top:14px; font-size:12px; gap:4px;}
+  .ranking button,.rank-head {grid-template-columns:26px minmax(0,1fr) 39px 47px; gap:5px;}
+  .scope {font-size:12px;}
+  .category-panel { min-height:0; gap:12px; }
+  .legend {gap:0;}
+  .legend button {padding:8px 3px;}
+  .legend span {font-size:12px;gap:5px;}
+  .legend strong {font-size:20px;}
+  .sources button,.source-head {grid-template-columns:minmax(73px,1fr) 43px 45px 51px; gap:5px; padding-inline:0; font-size:12px;}
+  .sources small {font-size:12px;}
+  h2 small {letter-spacing:0;}
 }
 </style>

@@ -1,12 +1,59 @@
+# 通用 Java/MQ 消费异常：消费端处理消息时抛异常，通常由消息监听器（@KspMQListener / MessageListener）的 onMessage 捕获记录
+# 涉及服务：fiims_front（行情消费）、fiims_clear（清算消费）、ceres_trade（成交消费）等
 id: rb_iquant_log_mq_consumer_handle_failed
 title: 消息消费者处理失败
 steps: []
 finding:
+  source_refs:
+    - "通用 MQ 消费异常 · 消息监听器 onMessage/handle 方法捕获业务异常并记录"
+    - "现场样本需从堆栈定位具体消费者类（如 OriginalQuotationDataListener、TradeMessageListener 等）"
+  impact: "消息消费失败后，按 MQ 框架行为可能重试或入死信队列。若重试耗尽入死信，该消息不再被自动消费，可能导致业务数据缺口（如行情未入库、成交未落账）。需核对消费进度和死信队列。"
+  cause_branches:
+    - id: A
+      name: 消息体格式异常或反序列化失败
+      condition: "消息内容不符合消费者预期的格式（JSON 解析失败、字段缺失、类型不匹配）"
+      source_logic: "消费者 onMessage 解析消息体时抛 JsonParseException/ClassCastException。根因是生产端消息格式变更未同步消费端，或脏消息。"
+      entry_evidence: "异常链含 JsonParse/ClassCast/InvalidFormat，堆栈指向反序列化方法"
+    - id: B
+      name: 消费端业务逻辑异常（如查库失败、写入约束冲突）
+      condition: "消息解析成功，但业务处理时抛异常"
+      source_logic: "消费者处理消息时调用业务方法（查库/写入），业务方法抛异常（如 TooManyResults、约束冲突、空指针）。根因是业务数据问题或代码缺陷。"
+      entry_evidence: "异常链含业务异常（SQLException/NullPointer/ConstraintViolation），堆栈指向业务处理方法"
+    - id: C
+      name: 下游依赖不可用（如数据库连接失败、下游服务超时）
+      condition: "消费处理时调用的下游依赖不可用"
+      source_logic: "消费者处理时调用数据库或下游服务，依赖不可用抛异常。根因是基础设施故障。"
+      entry_evidence: "异常链含连接超时/拒绝/不可达，堆栈指向下游调用"
   pending:
-    - "确认失败消息、最内层异常以及消息重试或入死信后的最终结果。"
+    - "第一步：从消费失败日志提取队列名、消息标识（messageKey/shardKey）、最内层异常类型和消息"
+    - "第二步：按异常类型区分原因——解析异常=A；业务异常=B；连接/超时=C"
+    - "第三步：核对同消息标识是否有重试日志（retry）和死信记录（dead letter）"
+    - "第四步：核对消费端消费进度（offset/lag）是否积压"
   recovery:
-    - "用消息标识确认只形成一次预期业务结果，并检查消费进度。"
+    - "原因 A（格式异常）：核对生产端消息格式是否变更。若是脏消息，仅隔离问题消息，不清理死信队列（可能移除未处理的有效业务消息和证据）。格式升级则更新消费端解析逻辑"
+    - "原因 B（业务异常）：按业务异常的具体类型排查（如查库失败查数据库、约束冲突查数据）。修复后是否重放该消息须按消息键核对已生效情况，结果未知时禁止建议再次处理"
+    - "原因 C（下游不可用）：恢复下游依赖（数据库/服务），消费者会自动重试。确认重试成功或从死信补消费，验收原业务只生效一次"
+    - "验证：按消息键核对接收、重试与业务落库，确认业务结果只形成一次（幂等）；检查消费进度恢复正常、无积压"
 default:
-  root: "消息消费者记录了消息处理失败。"
+  root: "消息消费者处理消息时抛异常。按异常链区分三种原因：① 消息体格式异常（反序列化失败）；② 消费端业务逻辑异常（查库/写入失败）；③ 下游依赖不可用（数据库/服务故障）。失败后可能重试或入死信。是否重放须按消息键核对接收、重试与业务生效情况后决定，结果未知时禁止建议再次处理。"
   action:
-    - "用队列、时间和消息标识核对同次处理的最内层异常、重试和消费状态。复核幂等状态后再补做。"
+    - "【第一步·查日志】从消费失败日志提取队列名、消息标识、最内层异常类型。"
+    - "【第二步·判因】解析异常（JsonParse/ClassCast）→ 原因 A；业务异常（SQL/约束/空指针）→ 原因 B；连接超时/拒绝 → 原因 C。"
+    - "【第三步·查重试与死信】核对同消息标识的重试日志和死信记录；检查消费进度是否积压。"
+    - "【原因 A】核对生产端消息格式；仅隔离问题消息，不清理死信队列；格式升级则更新消费端。"
+    - "【原因 B】按业务异常类型排查数据/代码；修复后是否重放须按消息键核对已生效情况，结果未知时禁止建议再次处理。"
+    - "【原因 C】恢复下游依赖，消费者自动重试；从死信补消费，验收原业务只生效一次。"
+    - "【验证】按消息键核对接收、重试与业务落库，确认幂等；消费进度恢复、无积压。"
+
+# A 类技术取证分支，历史样本统计不参与单次诊断。
+technical_cases:
+- id: A22
+  service: front
+  contains: EntityManagerFactory is closed
+  summary: JPA 在创建事务时使用了已关闭的 EntityManagerFactory。该异常与消息反序列化失败的处理路径不同。
+  check: 按实例、消费者线程及投递标识对齐上下文关闭、资源释放与最后一次消费时间。
+  decision: 若停止期间仍接收消息，核对先停消费、等待在途处理、再关闭资源的顺序。运行期发生则查容器刷新和过期 Bean 引用。
+  verify: 同实例可新建事务，核对投递、提交及 ACK 三者状态。结果未明时禁止重复投递。
+  source: ConsumerThreads:117 → CannotCreateTransactionException → IllegalStateException；以实际栈为准
+  db: 当前库可连接不能证明原工厂有效。先核对事务生命周期与消息偏移。
+  requires: CannotCreateTransactionException

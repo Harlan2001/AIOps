@@ -98,7 +98,8 @@ types:
     title: fiims-front 行情汇总查询返回多行
     severity: error
     self_evidence: true
-    keywords: ["MSG_HANDLE_ERROR","org.apache.ibatis.exceptions.TooManyResultsException:","AutoSampleBondSummaryQuotesServiceImpl.updateOrderCounts(","OriginalQuotationDataListener.receiveMessage("]
+    keywords: ["MSG_HANDLE_ERROR","org.apache.ibatis.exceptions.TooManyResultsException:","AutoSampleBondSummaryQuotesServiceImpl.updateOrderCounts(","OriginalQuotationDataListener."]
+    match_regex: 'OriginalQuotationDataListener\.(?:receiveMessage|receiveMarketMessage)\('
     match_all: true
     runbook: rb_iquant_log_front_quote_multiple_rows
   - id: iquant_log_swap_xxl_registry_timeout

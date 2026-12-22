@@ -1,5 +1,6 @@
 """解析 iQuant ERROR 和用于交叉核对的原始日志行。"""
 import re
+from datetime import datetime
 
 HEADER = re.compile(
     r"^\[(?P<time>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} [+-]\d{4})\]"
@@ -43,7 +44,7 @@ POOL_VALIDATION = re.compile(
 )
 _TRADER_ARGS = re.compile(
     r"com\.kingstar\.ceres\.bis\.facade\.impl\.CfetsTraderRelationFacadeImpl \d+"
-    r" : enter queryTraderAndOperator:查询operatorId=(.*?),traderId=(.*?)映射的本方交易员机构信息$"
+    r"[ \t]*:[ \t]*enter queryTraderAndOperator:查询operatorId=(.*?),traderId=(.*?)映射的本方交易员机构信息$"
 )
 _STEP_RECORD = r"InitTaskEntity\(id=(\d+), opDate=(\d{8}), categoryCode=(\d+), taskId=(\d+), stepId=(\d+), "
 _WORKER_STEP = re.compile(
@@ -62,6 +63,24 @@ _TASK_UPDATE = re.compile(
     r"com\.kingstar\.ceres\.bis\.facade\.impl\.InitTaskFacedeImpl \d+"
     r" :入库数据：date=(\d{8}),taskId=(\d+),taskStatus=(-?\d+),type=(\d+) *$"
 )
+
+
+def exception_name(text):
+    match = _EXCEPTION.search(text)
+    return match["name"] if match else None
+
+
+def generic_type(text):
+    from ai_ops.iquant.formats.common import classify
+
+    names = [m["name"] for m in _EXCEPTION.finditer(text)]
+    if re.search(r"(?i)connection is not available|cannot get a connection", text):
+        return "iquant_log_db_pool"
+    for name in reversed(names):
+        type_id, _ = classify({"exception": name})
+        if type_id:
+            return type_id
+    return None
 
 
 def split_event(text):
@@ -99,7 +118,21 @@ def is_structured_event(text):
     ) for row in HEADER.finditer(text))
 
 
-def finding(rule, runbook, params, event_text, header, evidence):
+def technical_case(runbook, header, event_text):
+    """只用当前事件选择手册。禁止相邻日志或历史统计触发专项结论。"""
+    if not header:
+        return None
+    fields = header.groupdict()
+    hits = [
+        case for case in runbook.get("technical_cases", [])
+        if case["service"] == fields["service"]
+        and (not case.get("path") or case["path"] == fields.get("path"))
+        and case["contains"] in event_text and case.get("requires", "") in event_text
+    ]
+    return hits[0] if len(hits) == 1 else None
+
+
+def finding(rule, runbook, params, event_text, header, evidence, *, case=None):
     """把日志所见与待核对项放入独立契约，供工作台和文本报告使用。"""
     config = runbook.get("finding") or {}
     logged_fields = dict(event_fields(header))
@@ -136,13 +169,51 @@ def finding(rule, runbook, params, event_text, header, evidence):
     pending = config.get("pending", [])
     if not pending and not observed:
         pending = ["补充同一事件的完整异常链、请求或任务上下文，核对具体失败对象。"]
-    return {
+    result = {
         "status": "observed" if observed else "partial",
         "fields": [{"label": label, "value": value} for label, value in (fields | logged_fields).items()],
         "pending": pending,
         "recovery": config.get("recovery", []),
         **({"source_refs": config["source_refs"]} if config.get("source_refs") else {}),
     }
+    # 透传 runbook 里人工排查固化的条件分支与只读排查 SQL（见 cause_branches / queries）
+    if config.get("cause_branches"):
+        result["cause_branches"] = config["cause_branches"]
+    if config.get("queries"):
+        result["queries"] = config["queries"]
+    if config.get("impact"):
+        result["impact"] = config["impact"]
+    if rule["id"] == "iquant_log_bis_missing_request_parameter" and (
+        params.get("missing_field") != "instId" or logged_fields.get("请求路径") != "/v1/inst/bank_party_info/query"
+    ):
+        result.pop("queries", None)
+        result.pop("source_refs", None)
+        result["cause_branches"] = []
+        result["pending"] = ["按实际接口核对参数声明、同次出站和入站记录。"]
+        result["recovery"] = ["验证原业务请求的参数绑定和最终响应。"]
+    if case:
+        result["technical_case"] = case["id"]
+        result["fields"].append({"label": "技术排查手册", "value": case["id"]})
+        if rule["id"] == "iquant_log_front_quote_multiple_rows":
+            listener = re.search(r"OriginalQuotationDataListener\.(receiveMarketMessage|receiveMessage)\(", event_text)
+            if listener:
+                result["fields"].append({"label": "消费入口", "value": listener[1]})
+        if rule["id"] in {"iquant_log_rdi_download_failure_summary", "iquant_log_rdi_ftp_remote_missing"}:
+            # 下载端日志不能直接套用另一服务的本地导入实现。
+            result.pop("source_refs", None)
+        result["source_refs"] = list(dict.fromkeys([case["source"], *result.get("source_refs", [])]))
+        if rule["id"] == "iquant_log_rdi_download_failure_summary" and "fail list info:" in event_text:
+            result["fields"] = [f for f in result["fields"] if f["label"] != "失败项原文"]
+        result["pending"] = [case["decision"], case["db"]]
+        result["recovery"] = [case["verify"]]
+        # 通用消费失败、接收异常手册的候选原因不能覆盖更具体的内层异常。
+        if rule["id"] in {"iquant_log_mq_consumer_handle_failed", "iquant_log_tomcat_socket_accept_failed"}:
+            result.pop("cause_branches", None)
+        if rule["id"] == "iquant_log_bis_trader_relation_multiple_rows":
+            if fields.get("operatorId") == fields.get("traderId") == "（空）":
+                result.pop("queries", None)
+                result["pending"] = ["沿同一调用回查上游取值与入口空值保护。双空时跳过映射查库。"]
+    return result
 
 
 def related_evidence(rule_id, error, headers):
@@ -154,7 +225,7 @@ def related_evidence(rule_id, error, headers):
         return _related_log(title, rows)
     same_process = [row for row in headers if row["level"] == "INFO" and all(
         row[key] == error[key] for key in ("env", "service", "pid")
-    ) and row["time"][:10] == error["time"][:10]]
+    ) and (rule_id == "iquant_log_bis_rdi_file_missing" or row["time"][:10] == error["time"][:10])]
     if rule_id == "iquant_log_bis_trader_relation_multiple_rows":
         rows, keys = _trader_evidence(error, same_process)
         return _related_log("同一请求的交易员查询参数", rows, keys)
@@ -169,6 +240,23 @@ def related_evidence(rule_id, error, headers):
     elif rule_id == "iquant_log_clear_curve_missing":
         rows = _curve_evidence(error, same_process)
         title = "同一线程的债券计算上下文"
+    elif rule_id == "iquant_log_ftp_login_failure":
+        # 只提取状态码，不把 FTP 命令、用户名或密码写入报告。
+        rows = []
+        for row in reversed(same_process):
+            if row.start() >= error.start() or row["thread"] != error["thread"] or row["trace"] != error["trace"]:
+                continue
+            if "FtpCommandListener " not in row["message"]:
+                break
+            try:
+                fmt = "%Y-%m-%d %H:%M:%S.%f %z"
+                delta = datetime.strptime(error["time"], fmt) - datetime.strptime(row["time"], fmt)
+            except ValueError:
+                break
+            if 0 <= delta.total_seconds() <= 2 and re.search(r"FtpCommandListener \d+\s*:\s*530\b", row["message"]):
+                rows = [["FTP 同线程前序响应码", "530"]]
+            break
+        title = "认证响应线索"
     elif rule_id == "iquant_log_socket_reconnect_refused":
         rows = _socket_evidence(error, same_process)
         title = "同一线程的 TCP 连接目标"
@@ -239,9 +327,22 @@ def _trader_evidence(error, headers):
 
 
 def _rdi_evidence(error, headers):
-    # 工作线程先查步骤记录。协调线程以同一记录 ID 推送步骤结果，再请求写入父任务状态。
-    for row in headers:
-        if (row["thread"] != error["thread"] or row["time"] > error["time"]):
+    # 跨日只接受有明确启动边界的同轮记录，限制截断日志的关联跨度。
+    def nearby(row):
+        fmt = "%Y-%m-%d %H:%M:%S.%f %z"
+        try:
+            return abs((datetime.strptime(row["time"], fmt) - when).total_seconds()) <= 3600
+        except ValueError:
+            return False
+
+    try:
+        when = datetime.strptime(error["time"], "%Y-%m-%d %H:%M:%S.%f %z")
+    except ValueError:
+        return []
+    headers = [h for h in headers if nearby(h)]
+    # 同一毫秒按文件位置排序。不能把下一轮启动或步骤分配给本次错误。
+    for row in reversed(headers):
+        if row.start() >= error.start() or row["thread"] != error["thread"] or row["time"] > error["time"]:
             continue
         if _WORKER_START.match(row["message"]):
             return []
@@ -250,12 +351,19 @@ def _rdi_evidence(error, headers):
             break
     else:
         return []
+    if row["time"][:10] != error["time"][:10] and not any(
+        h["thread"] == error["thread"] and h.start() < row.start() and _WORKER_START.match(h["message"])
+        for h in headers
+    ):
+        return []
     record_id, day, category, task, step = worker.groups()
     rows = [["业务日期", day], ["categoryCode", category], ["taskId", task],
             ["stepId", step], ["步骤记录 ID", record_id], ["工作线程原文", row.group(0)]]
     for row in headers:
-        if row["time"] < error["time"]:
+        if row.start() <= error.start() or row["time"] < error["time"]:
             continue
+        if row["thread"] == error["thread"] and _WORKER_START.match(row["message"]):
+            break
         result = _STEP_RESULT.match(row["message"])
         if result and result.groups()[:5] == worker.groups():
             rows.extend([["步骤结果", f"{result[6]}（stepStatus={result[7]}）"],
@@ -264,7 +372,7 @@ def _rdi_evidence(error, headers):
     else:
         return rows
     for update in headers:
-        if (update["thread"] != row["thread"] or update["time"] < row["time"]):
+        if update.start() <= row.start() or update["thread"] != row["thread"] or update["time"] < row["time"]:
             continue
         if update["message"].endswith(" :Rdi 导入执行结束"):
             break
