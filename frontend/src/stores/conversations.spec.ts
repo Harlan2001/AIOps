@@ -80,6 +80,32 @@ describe('诊断会话', () => {
     expect(restored.current.turns[0].replies[0].reply).toBe('补充日志')
   })
 
+  it('从历史详情进入另一个会话后，可以按原会话编号取回未发送的草稿', () => {
+    const store = useConversations()
+    const original = store.current
+    original.draft = { text:'未发送内容', businessDate:'20261218', policy:'rules' }
+    store.openRecord(8, '历史快照', '20261217')
+    expect(store.current.draft?.text).toBe('历史快照')
+    usePlatformStore().setPlatform('iquant')
+    store.open(original.id)
+    expect(store.current.draft).toBeUndefined()
+    usePlatformStore().setPlatform('dimple')
+    store.open(original.id)
+    expect(store.current.draft).toEqual(original.draft)
+    expect(store.list).toHaveLength(0)
+  })
+
+  it('保存其他会话时不将未发送的草稿写入浏览器存储', () => {
+    const first = createThread('已有报告')
+    first.draft = { text:'未发送的草稿' }
+    createThread('另一个报告')
+    setActivePinia(createPinia())
+    const store = useConversations()
+    store.open(first.id)
+    expect(store.current.draft).toBeUndefined()
+    expect(store.current.turns[0].input).toBe('已有报告')
+  })
+
   it('存储异常时仍可新建、查找和重开会话', () => {
     vi.stubGlobal('sessionStorage', { getItem: () => '{', setItem: () => { throw new Error('quota') } })
     const row = createThread('测试告警')
@@ -90,4 +116,20 @@ describe('诊断会话', () => {
     store.open(row.id)
     expect(threadTitle(store.current)).toBe('测试告警')
   })
+})
+
+it('重复查看复用会话，复发只引用同指标历史，单独巡检会话最多保留 50 条',()=>{
+  const store = useConversations()
+  store.openInspection('模拟交易量','10:00','volume','first','超限','mock')
+  const first = store.current
+  first.turns[0].inspection!.outcome='模拟复核一致'
+  store.openInspection('模拟交易量','10:00','volume','first','超限','mock')
+  expect(store.current.id).toBe(first.id)
+  store.openInspection('模拟交易量','11:00','volume','second','超限','mock')
+  expect(store.current.turns[0].result.report).toContain('模拟复核一致')
+  store.openInspection('业务交易量','11:00','volume','third','超限','snapshot')
+  expect(store.current.turns[0].result.report).not.toContain('模拟复核一致')
+  for(let i=0;i<51;i++) store.openInspection('模拟清算','15:00','clearing',String(i),'超时','mock')
+  expect(store.current.turns[0].result.report).not.toContain('模拟复核一致')
+  expect(store.list.length).toBe(50)
 })

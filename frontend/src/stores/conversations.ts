@@ -2,21 +2,19 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { usePlatformStore } from './platform'
 import { PLATFORM_OPTIONS, type PlatformId } from '@/constants/platforms'
-import type { DiagnosisResult, InvestigationWorkflowResult } from '@/types/contract'
-import type { ReportPart } from '@/views/diagnose/conversation'
-
-export interface Turn {
-  input: string
-  result: DiagnosisResult
-  flow?: InvestigationWorkflowResult
-  revision: number
-  replies: { question: string; reply: string; part: ReportPart }[]
-}
+import type { DiagnosisResult } from '@/types/contract'
+import type { Turn } from '@/types/conversation'
 
 interface Thread {
   id: string
   originId?: number
-  draft?: { text: string; businessDate?: string }
+  draft?: {
+    text: string
+    businessDate?: string
+    policy?: 'auto' | 'rules' | 'deep'
+    supplement?: boolean
+    record?: { source:string; date:string; keyMode:'fields' | 'json'; keyText:string; fields:Record<string,string> }
+  }
   turns: Turn[]
   active: number
 }
@@ -51,7 +49,7 @@ export const useConversations = defineStore('conversations', () => {
   // 只保存到当前标签页，不向其他平台或浏览器长期存储写入日志。
   const spaces = ref(Object.fromEntries(PLATFORM_OPTIONS.map(({ id }) => {
     const list = restore(id)
-    return [id, { list, current: blank(), temporary: false }]
+    return [id, { list, current: blank(), temporary: false, drafts: new Map<string, Thread>() }]
   })))
   const space = computed(() => spaces.value[platform.platform])
   const current = computed(() => space.value.current)
@@ -66,8 +64,13 @@ export const useConversations = defineStore('conversations', () => {
     ].some(item => item?.toLowerCase().includes(term))))
   }
 
+  // 空白会话不进最近列表。离开后若从历史详情打开了其他会话，返回时仍可找回原草稿。
   function open(id?: string) {
-    space.value.current = list.value.find(thread => thread.id === id) ?? blank()
+    const previous = current.value
+    if (!previous.turns.length && previous.draft) space.value.drafts.set(previous.id, previous)
+    space.value.current = list.value.find(thread => thread.id === id)
+      ?? (id ? space.value.drafts.get(id) : undefined) ?? blank()
+    if (id) space.value.drafts.delete(id)
   }
 
   function openRecord(id: number, text: string, businessDate?: string, snapshot?: DiagnosisResult) {
@@ -81,6 +84,28 @@ export const useConversations = defineStore('conversations', () => {
     if (!prior) {
       thread.originId = id
       thread.turns.push({ input: text, result: snapshot, revision: 1, replies: [] })
+    }
+    thread.active = 0
+    save(thread)
+  }
+
+  // 同一份证据复用会话。复发时只引用本平台同指标的复核记录，不继承结论。
+  function openInspection(text:string, stamp:string, metric:string, event:string, report:string, source:'mock'|'snapshot', token?:string, contextId?:string, workflow?:import('@/types/conversation').InspectionFlow) {
+    const prior = list.value.find(item => item.turns[0]?.inspection?.event===event && item.turns[0].inspection?.contextId===contextId && item.turns[0].input===text)
+    open(prior?.id)
+    const thread = current.value
+    if (prior && thread.turns[0].inspection) {
+      Object.assign(thread.turns[0].inspection,{workflow,token})
+    }
+    if (!prior) {
+      const last = list.value.map(item=>item.turns[0]).find(turn=>
+        turn?.inspection?.metric===metric && turn.inspection.source===source && turn.inspection.outcome && turn.inspection.event!==event)
+      const reference = last ? '\n历史复核（仅供参考） · '+last.result.ldate+' · '+last.inspection?.outcome : ''
+      thread.turns.push({input:text, revision:1, replies:[], inspection:{event,metric,source,token,contextId,workflow},
+        result:{text,errcode:0,ldate:stamp,loc:'',rule_res:null,kb_card:null,answer:null,
+          source:'inspection',escalated:false,report:text+'\n'+report+reference}})
+      const older = list.value.filter(item=>item.turns[0]?.inspection && item.turns.length===1).slice(49)
+      for (const item of older) list.value.splice(list.value.indexOf(item),1)
     }
     thread.active = 0
     save(thread)
@@ -106,12 +131,12 @@ export const useConversations = defineStore('conversations', () => {
 
   function persist() {
     try {
-      sessionStorage.setItem(storageKey(platform.platform), JSON.stringify(list.value))
+      sessionStorage.setItem(storageKey(platform.platform), JSON.stringify(list.value.map(thread => ({ ...thread, draft:undefined }))))
       space.value.temporary = false
     } catch {
       space.value.temporary = true
     }
   }
 
-  return { current, list, temporary, search, open, openRecord, save, remove }
+  return { current, list, temporary, search, open, openRecord, openInspection, save, remove }
 })

@@ -1,21 +1,17 @@
 # -*- coding: utf-8 -*-
-"""三份 YAML 配置的统一加载入口。
-
-约定：
-- 仓库只跟踪 config/*.example，真实 yaml 不入库，由挂载或环境变量注入；
-- 字段级环境变量覆盖（AIOPS_<域>_<字段>），供 Docker Compose 注入密钥；
-- llm / kb 配置缺失时返回 {}（静默降级语义由调用方保持）；
-- db 配置只在真正连库时才要求存在，缺失给出明确的复制指引。
-"""
+"""后端配置入口。非空进程变量优先于项目 .env，再回退到原 YAML 和模块默认值。"""
 import os
+from functools import lru_cache
 
 import yaml
+from dotenv import dotenv_values
 
 from . import paths
 from .windows_secrets import read_dpapi_secret
 
 _ENV_PREFIX = {
     "db": "AIOPS_DB_",
+    "mysql": "AIOPS_MYSQL_",
     "llm": "AIOPS_LLM_",
     "kb": "AIOPS_KB_",
     "store": "AIOPS_STORE_",
@@ -34,6 +30,8 @@ _ENV_PREFIX = {
 _OVERRIDES = {
     "db": {"user": "USER", "password": "PASSWORD", "host": "HOST",
            "port": "PORT", "database": "DATABASE"},
+    "mysql": {"user": "USER", "password": "PASSWORD", "host": "HOST",
+              "port": "PORT", "database": "DATABASE"},
     "llm": {"enabled": "ENABLED", "base_url": "BASE_URL", "api_key": "API_KEY",
             "model": "MODEL", "timeout": "TIMEOUT",
             "allow_escalation": "ALLOW_ESCALATION"},
@@ -92,15 +90,111 @@ _INT = {"timeout", "top", "port", "interval_minutes",
         "session_log_window_minutes"}
 
 
-def _coerce(key, value):
+@lru_cache(maxsize=1)
+def _env_file(root):
+    """每个进程首次使用时读取一次，避免轮询时重复读盘或修改进程环境。"""
+    return dotenv_values(root / ".env", encoding="utf-8-sig", interpolate=False)
+
+
+def _setting(name):
+    value = os.environ.get(name)
+    # 独立配置目录常用于离线测试和隔离部署，不能混入开发机的真实凭据。
+    if not value and paths.REPO_ROOT and not os.environ.get("AIOPS_CONFIG_DIR"):
+        value = _env_file(paths.REPO_ROOT).get(name)
+    return value
+
+
+def diagnostic_settings(platform):
+    """仅用于既有诊断表。独立连接必须整组提供，不能从业务库拼接账号或地址。"""
+    if platform not in ("iquant", "dimple"):
+        raise ValueError("未知诊断平台")
+    prefix = f"AIOPS_{platform.upper()}_STORE_"
+    return {key: _setting(prefix + key.upper()) for key in _OVERRIDES["db"]}
+
+
+def diagnostic_db(platform):
+    """全部留空才沿用部署原有连接。显式配置错误时只让该平台失败。"""
+    cfg = diagnostic_settings(platform)
+    if not any(cfg.values()):
+        return None
+    if not all(str(value or "").strip() for value in cfg.values()):
+        raise ValueError(f"{platform} 诊断库连接配置不完整")
+    cfg["port"] = int(cfg["port"])
+    if not 1 <= cfg["port"] <= 65535:
+        raise ValueError(f"{platform} 诊断库端口无效")
+    return cfg
+
+
+def _coerce(key, value, env_key):
     if key in _BOOL:
-        return str(value).strip().lower() in ("1", "true", "yes", "on")
+        flag = value.strip().lower()
+        if flag in ("1", "true", "yes", "on"):
+            return True
+        if flag in ("0", "false", "no", "off"):
+            return False
+        raise ValueError(f"{env_key} 需要布尔值 true 或 false")
     if key in _INT:
         try:
             return int(value)
-        except (TypeError, ValueError):
-            return None
+        except ValueError:
+            raise ValueError(f"{env_key} 需要整数") from None
     return value
+
+
+def _mysql_settings(cfg, required):
+    """应用库不复用 GaussDB，也不从旧 YAML 推测连接目标。此处不建立连接。"""
+    if not cfg and not required:
+        return {}
+    cfg.setdefault("port", 3306)
+    cfg.setdefault("database", "error_kb")
+    if cfg["database"] != "error_kb":
+        raise ValueError("AIOPS_MYSQL_DATABASE 仅允许 error_kb")
+    if not 1 <= cfg["port"] <= 65535:
+        raise ValueError("AIOPS_MYSQL_PORT 必须在 1 至 65535 之间")
+    missing = [f"AIOPS_MYSQL_{key.upper()}" for key in ("host", "user", "password")
+               if not cfg.get(key, "").strip()]
+    if missing:
+        if required:
+            raise ValueError("应用库缺少配置：" + "、".join(missing))
+        return {}
+    return cfg
+
+
+# 只允许已登记的成对凭据，禁止配置文件任意指定进程环境变量名。
+_SSH_CREDENTIALS = {"IQUANT_TEST_SSH": "AIOPS_IQUANT_TEST_SSH_"}
+
+
+def _resolve_ssh(settings):
+    """显式选择共享账号时必须整组可用，避免混搭新账号和旧密码。"""
+    ref = settings.pop("credential_ref")
+    if not isinstance(ref, str) or ref not in _SSH_CREDENTIALS:
+        raise ValueError("未登记的 SSH credential_ref")
+    if any(settings.get(k) for k in ("username", "password", "key_filename")):
+        raise ValueError("credential_ref 不能和同一层的 SSH 账号、密码或私钥混用")
+    prefix = _SSH_CREDENTIALS[ref]
+    user, password = _setting(prefix + "USER"), _setting(prefix + "PASSWORD")
+    if not user or not password:
+        raise ValueError(f"共享 SSH 凭据需要 {prefix}USER 和 {prefix}PASSWORD")
+    settings.update(username=user, password=password)
+
+
+def _ssh_defaults(name, cfg):
+    """只有明确引用的 SSH 配置使用共享凭据；不同账号不能继承共享密码。"""
+    if name == "iquant_preopen":
+        defaults, targets = cfg.get("ssh_defaults"), cfg.get("channels")
+        keys = ("ssh_username", "ssh_password", "ssh_key")
+    elif name in ("iquant_probe", "iquant_log"):
+        targets = cfg.get("targets")
+        defaults = cfg if name == "iquant_log" and not targets else cfg.get("defaults")
+        keys = ("username", "password", "key_filename")
+    else:
+        return
+    if not defaults or "credential_ref" not in defaults:
+        return
+    # 部分采集器会用显式空值覆盖默认值，因此空字段也应移除。
+    if any(key in target for target in targets or [] for key in (*keys, "credential_ref")):
+        raise ValueError("共享 SSH 凭据不能与单独的目标凭据混用，请按账号分组")
+    _resolve_ssh(defaults)
 
 
 def _load_yaml(path):
@@ -113,21 +207,20 @@ def _load_yaml(path):
 
 
 def load_config(name, *, required=False):
-    """加载 config/<name>.yaml 并叠加环境变量覆盖。"""
-    cfg = _load_yaml(paths.config_file(name))
+    """仅加载调用者所需的配置域，避免未使用的可选服务影响纯规则诊断。"""
     prefix = _ENV_PREFIX[name]
+    cfg = {} if name == "mysql" else _load_yaml(paths.config_file(name))
     for key, suffix in _OVERRIDES[name].items():
         env_key = prefix + suffix
-        if os.environ.get(env_key):
-            value = _coerce(key, os.environ[env_key])
-            if value is not None:
-                cfg[key] = value
+        if value := _setting(env_key):
+            cfg[key] = _coerce(key, value, env_key)
+    if name == "mysql":
+        return _mysql_settings(cfg, required)
+    _ssh_defaults(name, cfg)
     if required and not cfg:
-        example = paths.config_file(name + ".example")
+        path = paths.config_file(name)
         raise FileNotFoundError(
-            "缺少配置 %s；请复制模板：%s -> %s（或用 %s* 环境变量注入）"
-            % (paths.config_file(name), example.name,
-               paths.config_file(name).name, prefix))
+            f"缺少配置 {path}，请复制 {path.name}.example 或设置 {prefix}*")
     if (name == "iquant_risk_db" and cfg.get("enabled") is True
             and not cfg.get("password") and cfg.get("password_dpapi_file")):
         try:

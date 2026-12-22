@@ -16,7 +16,7 @@ import os
 import re
 import sys
 
-from ai_ops import evidence
+from ai_ops import evidence, paths
 from ai_ops.config import load_config
 
 # 知识库诊断引擎（Knowledge 类）相对知识根的位置
@@ -50,7 +50,7 @@ class KnowledgeClient:
                  baseline=None, top=None, enabled=None):
         cfg = load_config("kb")
         self.enabled = enabled if enabled is not None else bool(cfg.get("enabled", True))
-        self.kb_root = kb_root or cfg.get("kb_root", "") or ""
+        self.kb_root = paths.knowledge_root(kb_root or cfg.get("kb_root"))
         self.audience = audience if audience is not None else cfg.get("audience", "internal")
         self.baseline_cfg = baseline if baseline is not None else cfg.get("baseline", "")
         self.top = int(top or cfg.get("top", 3) or 3)

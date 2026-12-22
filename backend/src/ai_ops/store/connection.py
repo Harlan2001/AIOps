@@ -11,6 +11,7 @@
 """
 import re
 
+from ..config import diagnostic_db, diagnostic_settings
 from ..engine import db as _db
 
 # 仅允许的写动词；DDL/DELETE/其他动词一律拒绝。
@@ -81,11 +82,24 @@ def _bind_write(sql, params):
     return pg_sql, values
 
 
-def execute_write(sql, params, table):
+class PlatformRequired(ValueError):
+    """拆分部署中，旧接口的裸 ID 或无条线查询无法唯一定位存储。"""
+
+
+def _connect(platform):
+    if platform is None:
+        if any(any(diagnostic_settings(p).values()) for p in ("dimple", "iquant")):
+            raise PlatformRequired("诊断库已分开，请指定业务条线 line 或记录所属平台 platform")
+        return _db.get_conn()
+    cfg = diagnostic_db(platform)
+    return _db.get_conn() if cfg is None else _db.open_gauss(cfg)
+
+
+def execute_write(sql, params, table, *, platform=None):
     """执行参数化 INSERT/UPDATE（限定日志表），返回影响行数（不可得时返回 None）。"""
     _assert_allowed(sql, table)
     pg_sql, values = _bind_write(sql, params)
-    conn = _db.get_conn()
+    conn = _connect(platform)
     try:
         stmt = conn.prepare(pg_sql)
         cur = stmt(*values)
@@ -94,11 +108,11 @@ def execute_write(sql, params, table):
         conn.close()
 
 
-def execute_select(sql, params=None):
+def execute_select(sql, params=None, *, platform=None):
     """存储自身使用的只读查询，返回 (列名list, 行list)。"""
     _assert_readonly(sql)
     pg_sql, values = _db._bind(sql, params)
-    conn = _db.get_conn()
+    conn = _connect(platform)
     try:
         stmt = conn.prepare(pg_sql)
         rows = list(stmt(*values))
@@ -108,14 +122,14 @@ def execute_select(sql, params=None):
     return cols, rows
 
 
-def read_only_snapshot(queries):
+def read_only_snapshot(queries, *, platform=None):
     """在同一连接的只读事务中执行多条 SELECT，返回与 queries 对齐的 (cols, rows) 列表。
 
     用于聚合统计，保证各查询读到同一快照，避免并发写入导致口径不一致。
     """
     for sql, _p in queries:
         _assert_readonly(sql)
-    conn = _db.get_conn()
+    conn = _connect(platform)
     try:
         conn.prepare("BEGIN READ ONLY")()
         out = []

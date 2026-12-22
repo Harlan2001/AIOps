@@ -3,31 +3,28 @@ import { fmtWorkflowTime, workflowStepStatus } from './diagnosisReport'
 import type { InvestigationWorkflowResult } from '@/types/contract'
 import ReadonlySqlPreview from './ReadonlySqlPreview.vue'
 
-defineProps<{ flow: InvestigationWorkflowResult; running: string }>()
+defineProps<{ flow: InvestigationWorkflowResult; running: string; locked?: boolean; pendingId?: string }>()
 defineEmits<{ query: [string] }>()
 </script>
 
 <template>
   <div class="workflow-execution">
-    <header>
-      <strong>{{ flow.title }}排障流程</strong>
-      <small>运行编号 {{ flow.run_id }} · 版本 {{ flow.version }} · 第 {{ flow.revision }} 次更新</small>
-    </header>
+    <small class="flow-ref" :title="flow.run_id">{{ flow.title }} · v{{ flow.version }} · 第 {{ flow.revision }} 次更新</small>
     <ol class="steps" aria-label="后端排障步骤">
-      <li v-for="(step, index) in flow.steps" :key="step.id" class="step" :class="{ working: running === step.id }" :data-step="step.id">
+      <li v-for="(step, index) in flow.steps" :key="step.id" class="step" :data-state="pendingId===step.id ? 'pending' : step.state" :class="{ working: running === step.id }" :data-step="step.id">
         <div class="step-header">
           <strong>{{ index + 1 }}. {{ step.title }}</strong>
           <span class="step-state" :data-state="step.state" aria-live="polite">
-            {{ running === step.id ? '正在查询' : workflowStepStatus(step) }}
+            {{ running === step.id ? '正在查询' : pendingId === step.id ? '等待确认' : workflowStepStatus(step) }}
           </span>
           <a-button
-            v-if="step.can_query"
+            v-if="step.can_query && !locked"
             type="primary"
             size="small"
             :loading="running === step.id"
             :disabled="!!running && running !== step.id"
             @click="$emit('query', step.id)"
-          >{{ step.attempts?.length ? '重新执行只读查询' : '执行只读查询' }}</a-button>
+          >{{ step.attempts?.length ? '再次请求只读查询' : '请求只读查询' }}</a-button>
         </div>
         <p v-if="step.purpose" class="purpose">{{ step.purpose }}</p>
         <p>{{ step.detail }}</p>
@@ -65,7 +62,7 @@ defineEmits<{ query: [string] }>()
               </tbody>
             </table>
           </div>
-          <details v-if="step.attempts?.length" class="step-details">
+          <details v-if="step.attempts?.length" class="step-details" open>
             <summary>执行记录（最近 {{ step.attempts.length }} 次）</summary>
             <ul>
               <li v-for="(attempt, attemptIndex) in step.attempts" :key="attempt.number">
@@ -82,7 +79,7 @@ defineEmits<{ query: [string] }>()
         </details>
 
         <details v-if="step.inputs?.length || step.logs?.length || step.fields?.length
-          || step.candidates?.length" class="step-details">
+          || step.candidates?.length" class="step-details" open>
           <summary>查看输入和证据明细</summary>
           <dl v-if="step.inputs?.length" class="step-fields">
             <template v-for="input in step.inputs" :key="input.label">
@@ -124,13 +121,18 @@ defineEmits<{ query: [string] }>()
 @keyframes reveal {from {background:var(--brand-soft)}}
 @media(prefers-reduced-motion:reduce){.step .interpretation{animation:none}}
 .workflow-execution { display: grid; gap: 12px; }
-.workflow-execution header { display: grid; gap: 2px; }
+.flow-ref { font-size:12px; }
+.step::before { content:''; position:absolute; left:-5px; top:11px; width:9px; height:9px; background:#aaa; border-radius:50%; box-shadow:0 0 0 4px var(--page-bg); }
+.step[data-state=completed]::before { background:var(--success); }
+.step[data-state=pending]::before,.step[data-state=ready]::before { background:var(--warning); }
+.step[data-state=failed]::before { background:var(--danger); }
+.step[data-state=pending] .step-state { color:var(--warning); }
 .workflow-execution small { color: var(--text-secondary); overflow-wrap: anywhere; }
-.steps { list-style: none; display: grid; gap: 10px; padding: 0; margin: 0; }
-.step { padding: 12px; border: 1px solid var(--border-soft); border-radius: var(--radius-sm); overflow-wrap: anywhere; }
+.steps { list-style: none; display: grid; gap: 0; padding: 0 0 0 6px; margin: 0; }
+.step { position:relative; padding:2px 0 9px 18px; border-left:1px solid var(--border-strong); overflow-wrap: anywhere; }
 .step-header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .step-header :deep(.ant-btn) { margin-inline-start: auto; }
-.step p { margin: 6px 0; }
+.step p { margin: 3px 0; font-size:13px; }
 .step-state { color: var(--text-secondary); font-size: 12px; }
 .step-state[data-state='failed'] { color: var(--danger); }
 .step-details { margin-top: 8px; }

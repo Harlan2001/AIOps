@@ -84,6 +84,13 @@ class Engine:
             self._runbooks[name] = rules_store.load_runbook(name)
         return self._runbooks[name]
 
+    def runbook_guidance(self, name):
+        """公开手册中的检查标题或通用建议，不执行取证，不返回 SQL 与条件分支。"""
+        book = self._load_runbook(name)
+        titles = [step["title"] for step in book.get("steps", []) if step.get("title")]
+        return titles or [item for item in book.get("default", {}).get("action", [])
+                          if isinstance(item, str) and item.strip()]
+
     def match_type(self, text, errcode, *, types=None):
         """关键词命中为必要条件（错误码在不同业务场景会被复用，不能单独决定类型）；
         错误码仅用于关键词命中后的排序。

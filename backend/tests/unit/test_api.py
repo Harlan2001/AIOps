@@ -317,3 +317,8 @@ def test_rules_list(client):
     assert body["total"] >= 15
     assert "noise_keywords" in body
     assert body["rules"][0]["id"] and body["rules"][0]["runbook"]
+    assert all(isinstance(rule["guidance"], list) for rule in body["rules"])
+    quote = client.get("/v1/rules?platform=iquant").json()["rules"]
+    rule = next(row for row in quote if row["id"] == "iquant_quote_market_deviation")
+    assert "偏离方向" in rule["guidance"][0]
+    assert all(isinstance(step, str) for row in quote for step in row["guidance"])

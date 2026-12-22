@@ -162,7 +162,7 @@ def test_upsert_sql_clears_annotation(monkeypatch):
     captured = []
     monkeypatch.setattr(
         connection, "execute_write",
-        lambda sql, params, table: captured.append(sql))
+        lambda sql, params, table, **kwargs: captured.append(sql))
     diag_repo.upsert_log(diag_repo.build_entry(
         {"text": "x"}, _envelope(), "scheduled"))
     sql = captured[0]
@@ -188,7 +188,7 @@ def test_execute_select_blocks_dangerous_statements():
 
 def test_stats_uses_single_snapshot(monkeypatch):
     # 七组查询，每次返回 (cols, rows)；验证只调用一次快照且口径一致
-    def snap(queries):
+    def snap(queries, **kwargs):
         snap.calls.append(len(queries))
         return [
             (["cnt"], [(7,)]),

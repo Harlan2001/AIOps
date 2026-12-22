@@ -7,7 +7,7 @@
   3. steps 结构完整（sql_check 必有 expect，type 合法）；
   4. 每个 runbook 有 default；
   5. SQL 无 Oracle 残留（CLEAR./ULOG./INTERFACE. schema、TO_CHAR、FETCH FIRST）；
-  6. 每条 SQL 的表名/列名均在 docs/后续开发/error 全量表结构清单中；
+  6. 每条 SQL 的表名/列名均在 docs/后续开发/dimple 全量表结构清单中；
   7. SQL 绑定参数 :name 均有来源（extra_params / param_alias / 记录业务列 / 默认日期）。
 """
 import pathlib

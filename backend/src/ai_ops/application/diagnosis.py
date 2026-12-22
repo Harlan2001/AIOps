@@ -168,6 +168,7 @@ def rules(svc, platform=None):
             "id": t.get("id"),
             "title": t.get("title"),
             "runbook": t.get("runbook"),
+            "guidance": svc.eng.runbook_guidance(t["runbook"]) if t.get("runbook") else [],
             "keywords": t.get("keywords", []),
             "err_codes": t.get("err_codes", []),
         }

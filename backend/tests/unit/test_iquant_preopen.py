@@ -660,10 +660,13 @@ def test_eval_heartbeat_error(monkeypatch):
     assert r["state"] == CH_FAIL and r["session_status"] == SESS_UNAVAILABLE
 
 
-def test_eval_no_log_path_fail():
+def test_eval_no_log_path_fail(monkeypatch):
+    # 固定前置 TCP 检查成功，避免真实探测失败掩盖本用例要验证的缺路径分支。
+    _patch_tcp_ok(monkeypatch)
     r = evaluate_channel(make_ch_cfg(log_path=""), make_ssh_defaults(),
                          make_full_cfg(), "trading")
     assert r["state"] == CH_FAIL
+    assert "log_path" in r["reason"]
 
 
 # ---------------- 维度三：run_channel_check ----------------

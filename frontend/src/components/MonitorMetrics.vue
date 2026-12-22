@@ -1,42 +1,47 @@
 <script setup lang="ts">
-import { RightOutlined } from '@ant-design/icons-vue'
-import type { Component } from 'vue'
-
 defineProps<{
-  metrics: { key: string; label: string; value?: number | string; icon: Component; color: string; hint: string; note?: string }[]
+  metrics: { key: string; label: string; value?: number | string; color: string; hint: string; note?: string; ratio?: number; points?: (number | null)[] }[]
   loading: boolean
 }>()
 defineEmits<{ select: [key: string] }>()
 </script>
 
 <template>
-  <div class="metrics" :aria-busy="loading">
+  <div class="metrics surface-card" :aria-busy="loading">
     <button v-for="item in metrics" :key="item.key" type="button" :style="{ '--accent': item.color }"
       :disabled="loading || item.value == null" :title="item.hint" @click="$emit('select', item.key)">
-      <span class="metric-label"><component :is="item.icon" />{{ item.label }}</span>
-      <strong>{{ item.value?.toLocaleString('zh-CN') ?? '—' }}</strong>
+      <span>{{ item.label }}</span>
+      <div class="value">
+        <strong>{{ item.value?.toLocaleString('zh-CN') ?? '—' }}</strong>
+        <span v-if="item.ratio != null" class="ratio" aria-hidden="true"><i :style="{ width: item.ratio * 100 + '%' }" /></span>
+        <span v-else-if="item.points && item.points.length > 1" class="spark" aria-hidden="true">
+          <i v-for="(point,i) in item.points" :key="i"
+            :style="{ opacity:item.key === 'peak' && point !== item.value ? .38 : 1, height: (point ?? 0) / Math.max(1, ...item.points.map(p => p ?? 0)) * 100 + '%' }" />
+        </span>
+      </div>
       <small v-if="item.note" :title="item.note">{{ item.note }}</small>
-      <RightOutlined class="chevron" />
     </button>
   </div>
 </template>
 
 <style scoped>
-.metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; margin-bottom:18px; }
-button { position:relative; text-align:left; padding:16px 20px; border:1px solid var(--border);
-  background:linear-gradient(116deg,color-mix(in srgb,var(--accent) 9%,var(--surface)),var(--surface) 82%);
-  color:#fff; border-radius:16px; cursor:pointer; transition:border-color .18s; }
+.metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin-bottom:16px; overflow:hidden; }
+button { min-width:0; text-align:left; padding:13px 18px; color:var(--text-secondary); background:none; border:0; font-size:13px; cursor:pointer; }
+button + button { border-left:1px solid var(--border); }
 button:disabled { cursor:default; }
-button:enabled:hover, button:focus-visible { border-color:color-mix(in srgb,var(--accent) 55%,transparent); }
-.metric-label { display:flex; align-items:center; gap:9px; color:#f2f3f9; font-size:14px; }
-.metric-label :deep(.anticon) { font-size:17px; color:var(--accent); }
-small { display:block; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; color:#c7cad3; margin-top:6px; }
-button { min-width:0; }
-button:has(small) .metric-label :deep(.anticon) { padding:6px; border-radius:9px; background:color-mix(in srgb,var(--accent) 12%,transparent); }
-button:has(small) .chevron {top:24px;}
-strong { display:block; margin-top:9px; font-size:clamp(23px,2.2vw,32px); font-weight:600; line-height:1.2; font-variant-numeric:tabular-nums; }
-.chevron { position:absolute; right:16px; top:20px; color:#c3c4ce; font-size:11px; }
-button:hover .chevron { color:var(--accent); }
-@media(max-width:800px){.metrics { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; } button {padding:13px 15px;} .chevron {right:12px;top:17px;} }
-@media(max-width:420px){.chevron {display:none;} .metric-label {font-size:12px;gap:6px;} }
+button:enabled:hover, button:focus-visible { background:var(--surface-hover); }
+.value { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:4px 0; }
+strong { color:var(--text-primary); font-weight:500; font-size:20px; font-variant-numeric:tabular-nums; }
+small { display:block; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ratio,.spark { display:flex; width:min(38%,78px); overflow:hidden; align-items:end; }
+.ratio { height:4px; background:#393939; border-radius:2px; }
+.spark { height:21px; gap:3px; justify-content:flex-end; }
+i { background:var(--accent); height:100%; }
+.spark i { flex:1; max-width:7px; border-radius:1px; }
+@media(max-width:760px) {
+ .metrics { grid-template-columns:repeat(2,minmax(0,1fr)); }
+ button { padding:10px 12px; }
+ button:nth-child(3) { border-left:0; }
+ button:nth-child(n+3) { border-top:1px solid var(--border); }
+}
 </style>

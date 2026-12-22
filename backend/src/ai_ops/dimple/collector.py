@@ -520,6 +520,12 @@ class CursorStore:
         state["last_run"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _missing_login_fields(cfg):
+    """只返回字段名。缺少必要凭据时，不能让每个采集端点反复尝试登录。"""
+    return [key for key in ("base_url", "username", "password")
+            if not str(cfg.get(key) or "").strip()]
+
+
 def build_client(cfg):
     return DimpleClient(
         base_url=cfg["base_url"],
@@ -536,6 +542,8 @@ def collection_status():
         cfg = load_dimple_config()
         if not cfg.get("enabled"):
             return {"state": "disabled"}
+        if _missing_login_fields(cfg):
+            return {"state": "unavailable"}
         last = CursorStore().data.get("last_collection")
         if not last:
             return {"state": "pending"}
@@ -571,9 +579,9 @@ def _fetch_endpoint(client, ep, cfg, cursor):
             data = client.query_page(
                 ep.path, page_no=page_no, page_size=page_size,
                 filters=ep.extra_body)
-        except DimpleError as e:
-            _logger.warning("端点 %s 第 %d 页拉取失败（已中止该端点）：%s",
-                            ep.id, page_no, e)
+        except DimpleError:
+            # 上游错误可能含令牌或原始业务回包，日志只保留定位所需的端点和页码。
+            _logger.warning("端点 %s 第 %d 页拉取失败（已中止该端点）", ep.id, page_no)
             fetch_errors += 1
             break
 
@@ -612,6 +620,9 @@ def run_realtime_collection(svc=None):
     cfg = load_dimple_config()
     if not cfg.get("enabled", False):
         return {"status": "disabled"}
+    if missing := _missing_login_fields(cfg):
+        _logger.warning("Dimple 采集未执行，缺少配置字段：%s", "、".join(missing))
+        return {"status": "unavailable", "missing": missing}
 
     ep_ids = cfg.get("endpoints") or list(ENDPOINTS)
     client = build_client(cfg)

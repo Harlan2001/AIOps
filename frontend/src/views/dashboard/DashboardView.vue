@@ -1,10 +1,13 @@
 <script setup lang="ts">
+import { monitoringError } from '@/api/client'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ApartmentOutlined, BarChartOutlined, FireOutlined, LineChartOutlined, TableOutlined, AlertOutlined, CheckCircleOutlined, CloseCircleOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons-vue'
+import { BarChartOutlined, TableOutlined, CheckCircleOutlined, CloseCircleOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons-vue'
 import type { EChartsOption } from 'echarts'
 import { getRules } from '@/api/meta'
 import { getDiagnosisStats } from '@/api/diagnoses'
+import BusinessOverview from './BusinessOverview.vue'
+import InspectionPanel from './InspectionPanel.vue'
 import BaseChart from '@/components/BaseChart.vue'
 import PageHeader from '@/components/PageHeader.vue'
 import MonitorMetrics from '@/components/MonitorMetrics.vue'
@@ -23,7 +26,12 @@ const stats = ref<DiagStats>()
 const loading = ref(false)
 const error = ref('')
 const lastUpdated = ref('')
-const colors = ['#50efac', '#ffc369', '#c3a0ff', '#ff899e', '#5ae6ef', '#e3ed7d']
+const colors = ['#8bb8ef', '#d6b584', '#86d2b3', '#df9393', '#aaa', '#bbb']
+const showStats = computed(() => route.query.tab === 'stats' || !!route.query.start_date)
+function switchView(stats: boolean) {
+  if (stats === showStats.value) return
+  void router.replace({ name:'dashboard', query:stats ? { tab:'stats' } : {} })
+}
 const custom = computed<[string, string] | undefined>(() => {
   const { start_date: start, end_date: end } = route.query
   if (typeof start === 'string' && typeof end === 'string' && /^\d{8}$/.test(start) && /^\d{8}$/.test(end) && start <= end) return [start, end]
@@ -38,13 +46,15 @@ const dayCount = computed(() => {
 })
 const dailyAverage = computed(() => stats.value && dayCount.value ? stats.value.total / dayCount.value : 0)
 const lastRecorded = computed(() => stats.value?.by_date.filter(row => row.key && row.count > 0).slice(-1)[0]?.key)
-const rankTable = ref(false)
+const rankTable = ref(!!history.state?.rankTable)
+watch(rankTable, value => history.replaceState({ ...history.state, rankTable:value }, ''))
+const incomplete = computed(() => interval.value[1] >= localDay())
 const number = (count: number) => count.toLocaleString('zh-CN')
 const signed = (count: number) => (count > 0 ? '+' : '') + number(count)
 let generation = 0
 
 function chooseDates(value?: [string, string] | null) {
-  void router.replace({ name:'dashboard', query: value ? { start_date:value[0], end_date:value[1] } : {} })
+  void router.replace({ name:'dashboard', query: { tab:'stats', start_date:value?.[0], end_date:value?.[1] } })
 }
 
 async function refresh() {
@@ -67,14 +77,14 @@ async function refresh() {
     stats.value = response
     previous.value = prior
     lastUpdated.value = new Date().toLocaleTimeString('zh-CN', { hour12:false })
-  } catch {
-    if (request === generation) error.value = stats.value ? '刷新失败，仍显示上次统计结果' : '统计数据加载失败，请稍后重试'
+  } catch (cause) {
+    if (request === generation) error.value = monitoringError(cause, '统计数据加载失败，请稍后重试。') + (stats.value ? '仍显示上次统计结果。' : '')
   } finally {
     if (request === generation) loading.value = false
   }
 }
 watch(() => route.fullPath, () => {
-  if (route.name === 'dashboard') void refresh()
+  if (route.name === 'dashboard' && showStats.value) void refresh()
 }, { immediate:true })
 onMounted(async () => {
   try { rules.value = (await getRules(platform.platform)).rules } catch { rules.value = [] }
@@ -82,21 +92,22 @@ onMounted(async () => {
 
 function drill(filters: Record<string, string | undefined> = {}) {
   if (!stats.value || loading.value) return
-  void router.push({ name:'realtime', query: {
+  void router.push({ name:'realtime', state:{ originLabel:'运维总览', originPlatform:platform.platform }, query: {
     view:'history', anomaly_only:'true', start_date:interval.value?.[0], end_date:interval.value?.[1], ...filters,
   } })
 }
-const peak = computed(() => days.value.reduce<typeof days.value[number] | undefined>(
+const peak = computed(() => stats.value?.by_date.filter(row => row.key).reduce<{ key?:string | null; count:number } | undefined>(
   (best, row) => !best || row.count > best.count ? row : best, undefined))
 const topShare = computed(() => {
   if (!stats.value?.total || !types.value.length) return ''
   const top = types.value.slice(0, 3)
-  const share = top.reduce((sum,row) => sum + row.count, 0) / stats.value.total
-  return '前 ' + top.length + ' 项占 ' + formatPercent(share)
+  const count = top.reduce((sum,row) => sum + row.count, 0)
+  return '前 ' + top.length + ' 类共 ' + number(count) + ' 条，占全部记录的 ' + formatPercent(count / stats.value.total) + '。'
 })
 const comparisonNote = computed(() => {
+  if (incomplete.value) return '含未结束日期，暂不计算增幅'
   if (!previous.value || !stats.value) return loading.value ? '正在比较' : '前期数据不可用'
-  if (!previous.value.total) return '前期无记录'
+  if (!previous.value.total) return '前期 0 条 · 相差 ' + number(stats.value.total) + ' 条'
   const diff = stats.value.total - previous.value.total
   const percent = Math.abs(diff / previous.value.total * 100).toFixed(1)
   return '前期 ' + number(previous.value.total) + ' 条 · ' + (diff === 0 ? '持平' : (diff > 0 ? '↑ ' : '↓ ') + percent + '%')
@@ -106,13 +117,13 @@ const metrics = computed(() => {
   const focus = sources.value[0]
   const total = stats.value?.total
   return [
-    { key:'total', icon:AlertOutlined, label:'异常诊断', value:total, color:colors[0], hint:'查看本期异常诊断记录', note:comparisonNote.value },
-    { key:'peak', icon:LineChartOutlined, label:'单日峰值', value:peak.value?.count, color:colors[1], hint:'查看峰值当天的记录',
+    { key:'total', label:'异常诊断', value:total, color:colors[0], hint:'查看本期异常诊断记录', note:comparisonNote.value, points:days.value.length <= 14 ? days.value.map(d => d.count) : undefined },
+    { key:'peak', label:'单日峰值', value:peak.value?.count, color:colors[1], hint:'查看峰值当天的记录', points:days.value.length <= 14 ? days.value.map(d => d.count) : undefined,
       note:peak.value?.key ? formatBusinessDate(peak.value.key) : '暂无记录' },
-    { key:'first', icon:FireOutlined, label:'最高频问题', value:top?.value, color:colors[3], hint:top?.label || '暂无记录',
-      note:top?.label || '暂无记录' },
-    { key:'source', icon:ApartmentOutlined, label:'首要来源占比', value:focus && total ? formatPercent(focus.value / total) : undefined,
-      color:colors[2], hint:focus?.label || '暂无来源统计', note:focus?.label || '暂无来源统计' },
+    { key:'first', label:'最高频问题', value:top?.value, color:colors[3], hint:top?.label || '暂无记录',
+      ratio:top && total ? top.value / total : undefined, note:top && total ? top.label + ' · ' + formatPercent(top.value / total) : '暂无记录' },
+    { key:'source', label:'首要来源占比', value:focus && total ? formatPercent(focus.value / total) : undefined,
+      color:colors[2], hint:focus?.label || '暂无来源统计', ratio:focus && total ? focus.value / total : undefined, note:focus ? focus.label + ' · ' + focus.value + ' 条' : '暂无来源统计' },
   ]
 })
 function metricClick(key: string) {
@@ -133,12 +144,20 @@ const days = computed(() => {
   while (localDay(cursor) <= end) {
     if (result.length >= 366) return rows
     const key = localDay(cursor)
-    result.push({ key, count:counts.get(key) ?? 0 })
+    result.push({ key, count:counts.get(key) ?? null })
     cursor.setDate(cursor.getDate() + 1)
   }
   return result
 })
-const trendRows = computed(() => days.value.map(row => ({ label:formatBusinessDate(row.key), value:row.count })))
+const trendRows = computed(() => {
+  const prior = new Map(previous.value?.by_date.map(row => [row.key, row.count]))
+  return days.value.map(row => {
+    const date = new Date(formatBusinessDate(row.key) + 'T12:00:00')
+    date.setDate(date.getDate() - dayCount.value)
+    const key = localDay(date)
+    return { label:formatBusinessDate(row.key), value:row.count, prior:!row.key || row.key >= localDay() ? undefined : prior.get(key), priorLabel:formatBusinessDate(key) }
+  })
+})
 const types = computed(() => stats.value?.top_types ?? [])
 const rankRows = computed(() => types.value.map(row => ({ label:ruleTypeLabel(row.key, rules.value), value:row.count })))
 const categoryColors: Record<string, string> = {
@@ -163,7 +182,7 @@ const groups = computed(() => {
 })
 const priorSources = computed(() => new Map(previous.value?.by_source?.map(row => [row.key, row.count])))
 const sources = computed(() => (stats.value?.by_source ?? []).map((row, i) => ({
-  delta:previous.value?.total && previous.value.by_source ? row.count - (priorSources.value.get(row.key) ?? 0) : undefined,
+  delta:!incomplete.value && previous.value?.total && previous.value.by_source ? row.count - (priorSources.value.get(row.key) ?? 0) : undefined,
   key:row.key || '', value:row.count, color:colors[i % colors.length],
   label:REALTIME_SOURCE_LABELS[row.key ?? ''] ?? SOURCE_LABELS[row.key ?? ''] ?? ruleTypeLabel(row.key, rules.value),
 })))
@@ -178,32 +197,28 @@ function selectType(index: number) {
 const base = {
   animation: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
   animationDuration:350,
-  textStyle:{ color:'#d4d6e1', fontFamily:'Segoe UI, Microsoft YaHei, sans-serif' },
-  tooltip:{ trigger:'axis' as const, confine:true, renderMode:'richText' as const, backgroundColor:'#27272d',
-    borderColor:'#45454c', textStyle:{ color:'#f5f5f6' } },
+  textStyle:{ color:'#d6d6d6', fontFamily:'Segoe UI, Microsoft YaHei, sans-serif' },
+  tooltip:{ trigger:'axis' as const, confine:true, renderMode:'richText' as const, backgroundColor:'#272727',
+    borderColor:'#454545', textStyle:{ color:'#f5f5f5' } },
 }
 const trend = computed<EChartsOption>(() => ({
   ...base,
-  grid:{ top:33, left:48, right:30, bottom:34 },
+  grid:{ top:45, left:48, right:30, bottom:34 },
   xAxis:{ type:'category', boundaryGap:days.value.length <= 10, data:trendRows.value.map(row => row.label),
-    axisLabel:{ color:'#d4d6e1', hideOverlap:true, formatter:(label:string) => interval.value && days.value.length <= 31 ? label.slice(5).replace('-', '/') : label },
+    axisLabel:{ color:'#d6d6d6', hideOverlap:true, formatter:(label:string) => interval.value && days.value.length <= 31 ? label.slice(5).replace('-', '/') : label },
     axisLine:{ show:false }, axisTick:{ show:false } },
   yAxis:{ type:'value', minInterval:1, splitNumber:4, axisLabel:{ color:'#c7cada' },
-    splitLine:{ lineStyle:{ type:'dashed', color:'#333339' } } },
+    splitLine:{ lineStyle:{ type:'dashed', color:'#333333' } } },
+  legend:{ show:!!previous.value, top:0, left:24, textStyle:{ color:'#bbb', fontSize:12 }, selectedMode:false },
   series:[{
-    type:'line', name:'异常诊断', smooth:0.27, smoothMonotone:'x', symbol:'circle',
-    symbolSize:days.value.length <= 12 ? 8 : 5, showAllSymbol:true,
-    itemStyle:{ color:colors[0], borderColor:'#153b31', borderWidth:2 },
-    lineStyle:{ width:3, color:colors[0], shadowBlur:10, shadowColor:'rgba(80,239,172,.25)' },
-    markLine: days.value.length > 1 ? {
-      silent:true, symbol:'none', lineStyle:{ color:'#abb4c8', width:1, type:'dashed' },
-      label:{ show:false }, data:[{yAxis:dailyAverage.value}],
-    } : undefined,
-    label: { show:days.value.length <= 10, position:'top', distance:8, color:'#e5fff5', backgroundColor:'#151619', padding:[2,3], borderRadius:4,
-      fontSize:12, formatter: params => number(Number(params.value)) },
-    areaStyle:{ color:{ type:'linear', x:0, y:0, x2:0, y2:1,
-      colorStops:[{offset:0,color:'rgba(65,237,165,.35)'},{offset:1,color:'rgba(113,233,186,.015)'}] } },
+    type:'line', name:'本期（条）', z:3, symbol:'circle', symbolSize:6, showAllSymbol:days.value.length <= 14,
+    itemStyle:{ color:colors[0] }, lineStyle:{ width:2 },
+    label:{ show:days.value.length <= 10, position:'top', color:'#ddd', fontSize:12 },
     data:trendRows.value.map(row => row.value),
+  }, {
+    type:'line', name:'前期（条）', silent:true, symbolSize:4,
+    itemStyle:{ color:'#aaa' }, lineStyle:{ width:1.5, type:'dashed' },
+    data:trendRows.value.map(row => row.prior ?? null),
   }],
 }))
 </script>
@@ -211,7 +226,7 @@ const trend = computed<EChartsOption>(() => ({
 <template>
   <div class="page-shell overview monitor-view">
     <PageHeader title="运维总览">
-      <template #extra>
+      <template v-if="showStats" #extra>
         <div class="date-tools">
           <a-range-picker :value="interval" :allow-clear="!!custom" popup-class-name="monitor-calendar"
             value-format="YYYYMMDD" format="YYYY-MM-DD" title="按业务日期筛选，清除自定义日期恢复近 7 天" @change="chooseDates" />
@@ -221,6 +236,15 @@ const trend = computed<EChartsOption>(() => ({
         </div>
       </template>
     </PageHeader>
+    <nav class="view-tabs" aria-label="总览视图">
+      <button :aria-pressed="!showStats" @click="switchView(false)">今日巡检</button>
+      <button :aria-pressed="showStats" @click="switchView(true)">诊断统计</button>
+    </nav>
+    <template v-if="!showStats">
+      <BusinessOverview />
+      <InspectionPanel />
+    </template>
+    <template v-else>
     <div class="scope">
       <span>{{ custom ? '自定义业务日期' : '近 7 天' }} · 含手动诊断{{ platform.isIquant ? '' : '和回放' }} · 对比 {{ formatBusinessDate(comparison[0]) }} 至 {{ formatBusinessDate(comparison[1]) }}</span>
       <span v-if="lastUpdated">{{ interval[0] <= localDay() && interval[1] >= localDay() ? '含今日未完数据 · ' : '' }}更新于 {{ lastUpdated }}</span>
@@ -231,13 +255,14 @@ const trend = computed<EChartsOption>(() => ({
     <MonitorMetrics :metrics="metrics" :loading="loading" @select="metricClick" />
     <div v-if="stats || loading" class="charts">
       <section>
-        <h2>异常趋势 <small v-if="days.length > 1" class="mean">日均 {{ dailyAverage.toFixed(1) }} 条</small></h2>
-        <BaseChart :option="trend" :rows="trendRows" title="异常趋势" :loading="loading" :height="260"
+        <h2>异常趋势 <small v-if="days.length > 1 && days.every(d => d.count != null)" class="mean">日均 {{ dailyAverage.toFixed(1) }} 条</small></h2>
+        <BaseChart :option="trend" :rows="trendRows" title="异常趋势" :loading="loading" :height="220"
           empty-text="当前范围暂无带业务日期的异常" @select="selectDay" />
+        <p v-if="stats" class="panel-note">本期 {{ number(stats.total) }} 条<span v-if="previous && !incomplete">，较前期{{ stats.total === previous.total ? '持平' : (stats.total > previous.total ? '多 ' : '少 ') + number(Math.abs(stats.total - previous.total)) + ' 条' }}</span>。{{ comparisonNote }}。<span v-if="days.some(d => d.count == null)">缺少日值的日期留空。</span></p>
         <p v-if="lastRecorded && lastRecorded < interval[1]" class="gap-warning">最近有记录的业务日为 {{ formatBusinessDate(lastRecorded) }}，之后未收到异常记录。</p>
       </section>
       <section>
-        <h2>高频问题 <small>{{ topShare }}</small></h2>
+        <h2>高频问题</h2>
         <button v-if="rankRows.length" class="rank-toggle" @click="rankTable = !rankTable">
           <TableOutlined v-if="!rankTable" /><BarChartOutlined v-else />{{ rankTable ? '查看图表' : '数据表' }}
         </button>
@@ -245,8 +270,8 @@ const trend = computed<EChartsOption>(() => ({
         <a-empty v-else-if="!rankRows.length" description="当前范围暂无诊断类型" />
         <div v-else class="ranking" :class="{ 'as-table':rankTable }">
           <div v-if="rankTable" class="rank-head"><span>排名</span><span>问题类型</span><span>记录数</span><span>占比</span></div>
-          <button v-for="(row, i) in rankRows" :key="i" type="button" :title="row.label"
-            :style="{ '--rank':colors[i % colors.length] }" @click="selectType(i)">
+          <button v-for="(row, i) in rankTable ? rankRows : rankRows.slice(0,4)" :key="i" type="button" :title="row.label"
+            :style="{ '--rank':'#7dabda' }" @click="selectType(i)">
             <b>{{ String(i+1).padStart(2,'0') }}</b>
             <span class="rank-name">{{ row.label }}</span>
             <strong>{{ number(row.value) }}</strong>
@@ -254,6 +279,7 @@ const trend = computed<EChartsOption>(() => ({
             <span v-if="!rankTable" class="rank-line"><i :style="{ width: row.value / rankRows[0].value * 100 + '%' }"></i></span>
           </button>
         </div>
+        <p v-if="topShare" class="panel-note">{{ topShare }}</p>
       </section>
       <section>
         <h2>异常分类</h2>
@@ -296,6 +322,7 @@ const trend = computed<EChartsOption>(() => ({
       <button type="button" @click="drill({diag_status:'error'})"><CloseCircleOutlined />诊断失败 <strong>{{ number(stats.abnormal) }}</strong></button>
       <button type="button" @click="drill({escalated:'true'})"><ThunderboltOutlined />模型升级 <strong>{{ number(stats.escalated) }}</strong></button>
     </div>
+    </template>
   </div>
 </template>
 
@@ -305,33 +332,32 @@ const trend = computed<EChartsOption>(() => ({
 .overview :deep(.page-actions) { max-width:100%; }
 .date-tools,.scope,.quality,.quality button { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
 .date-tools { max-width:100%; }
-.date-tools .ant-picker { width:250px; background:#1a1c21; border-color:#393c44; border-radius:11px; }
-button { color:var(--text-secondary); cursor:pointer; background:transparent; border:0; border-radius:8px; }
-button:hover { background:var(--surface-hover); color:var(--text-primary); }
-.scope { justify-content:space-between; margin-bottom:17px; gap:5px 15px; font-size:12px; color:#bec1ce; }
+.date-tools .ant-picker { width:250px; background:#1c1c1c; border-color:#3c3c3c; border-radius:8px; }
+:is(.charts,.quality) button { color:var(--text-secondary); cursor:pointer; background:transparent; border:0; border-radius:6px; }
+:is(.charts,.quality) button:hover { background:var(--surface-hover); color:var(--text-primary); }
+.scope { justify-content:space-between; margin-bottom:17px; gap:5px 15px; font-size:12px; color:#c1c1c1; }
 .ant-alert { margin-bottom:16px; }
 .charts { display:grid; grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:16px; }
-section { background:var(--surface); border:1px solid var(--border); padding:19px 21px 16px; border-radius:16px; min-width:0; position:relative; }
+.charts > section { background:var(--surface); border:1px solid var(--border); padding:15px 16px; border-radius:8px; min-width:0; position:relative; }
 h2 { font-size:16px; font-weight:600; margin:0 0 14px; line-height:26px; }
-h2 small { font-size:12px; margin-left:7px; font-weight:400; color:#c0c4d1; }
-.mean::before { content:''; display:inline-block; width:15px; border-top:1px dashed #abb4c8; vertical-align:middle; margin-right:6px; }
+h2 small { font-size:12px; margin-left:7px; font-weight:400; color:#c4c4c4; }
 .gap-warning { color:var(--warning); font-size:12px; margin:6px 0 0; }
 .rank-toggle { position:absolute; right:20px; top:18px; padding:5px 7px; display:flex; gap:7px; align-items:center; font-size:14px; }
-.ranking { max-height:260px; overflow:auto; scrollbar-width:thin; scrollbar-color:#474850 transparent; }
+.ranking { max-height:260px; overflow:auto; scrollbar-width:thin; scrollbar-color:#484848 transparent; }
 .ranking button,.rank-head { display:grid; grid-template-columns:29px minmax(0,1fr) 52px 53px; align-items:center; gap:5px 10px;
-  width:100%; min-height:52px; padding:7px 7px 8px 0; text-align:left; color:#edf0fa; font-size:13px; }
-.ranking b { font-size:12px; font-variant-numeric:tabular-nums; color:var(--rank); background:color-mix(in srgb,var(--rank) 10%,transparent);
+  width:100%; min-height:52px; padding:7px 7px 8px 0; text-align:left; color:#f0f0f0; font-size:13px; }
+.ranking b { font-size:12px; font-variant-numeric:tabular-nums; color:var(--rank); background:var(--surface-subtle);
   border-radius:7px; padding:5px 0; text-align:center; grid-row:span 2; }
 .rank-name { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
-.ranking small { text-align:right; font-size:12px; color:#c0c4cf; }
-.rank-line { grid-column:2/-1; display:block; height:5px; background:#292c34; border-radius:6px; }
-.rank-line i { display:block; min-width:3px; border-radius:inherit; height:100%; background:linear-gradient(90deg,color-mix(in srgb,var(--rank) 58%,#252733),var(--rank)); }
+.ranking small { text-align:right; font-size:12px; color:#c4c4c4; }
+.rank-line { grid-column:2/-1; display:block; height:5px; background:#2c2c2c; border-radius:6px; }
+.rank-line i { display:block; min-width:3px; border-radius:inherit; height:100%; background:var(--rank); }
 .rank-head { min-height:32px; font-size:12px; color:#adb3c3; border-bottom:1px solid var(--border); }
 .rank-head span:nth-last-child(-n+2) { text-align:right; }
 .as-table button { min-height:38px; }
-.as-table b { grid-row:auto; background:none; color:#babdc8; }
+.as-table b { grid-row:auto; background:none; color:#bdbdbd; }
 .as-table .rank-name { white-space:normal; overflow-wrap:anywhere; }
-.quality { margin:16px 0 0; padding:12px 20px; border:1px solid var(--border); border-radius:14px; background:var(--surface); gap:8px 26px; }
+.quality { margin:16px 0 0; padding:12px 20px; border:1px solid var(--border); border-radius:8px; background:var(--surface); gap:8px 26px; }
 .quality h2 { font-size:14px; margin:0 auto 0 0; }
 .quality button { padding:6px 9px; font-size:13px; }
 .quality strong { color:white; }
@@ -343,16 +369,16 @@ h2 small { font-size:12px; margin-left:7px; font-weight:400; color:#c0c4d1; }
 .composition button { min-width:2px; height:16px; padding:0; border-radius:2px; }
 .composition button:hover { filter:brightness(1.18); }
 .legend { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
-.legend button { display:flex; flex-direction:column; align-items:flex-start; padding:12px; gap:7px; border:1px solid transparent; color:#f5f6fc; }
-.legend button:enabled:hover { background:color-mix(in srgb,var(--category) 6%,transparent); border-color:color-mix(in srgb,var(--category) 30%,transparent); }
+.legend button { display:flex; flex-direction:column; align-items:flex-start; padding:12px; gap:7px; border:1px solid transparent; color:#f6f6f6; }
+.legend button:enabled:hover { background:var(--surface-subtle); border-color:color-mix(in srgb,var(--category) 30%,transparent); }
 .legend button:disabled { cursor:default; background:none; }
-.legend button:disabled strong { color:#c6c9d4; }
+.legend button:disabled strong { color:#c9c9c9; }
 .legend span { display:flex; align-items:center; gap:8px; font-size:14px; }
 .legend i { width:9px; height:9px; border-radius:3px; background:var(--category); }
-.legend strong { color:var(--category); font-size:clamp(22px,2vw,32px); font-weight:600; line-height:1.3; }
-.legend small,.sources small { font-size:13px; color:#c6c9d4; }
+.legend strong { color:var(--category); font-size:15px; font-weight:500; line-height:1.3; }
+.legend small,.sources small { font-size:13px; color:#c9c9c9; }
 .sources { max-height:220px; overflow:auto; }
-.sources button,.source-head { display:grid; width:100%; align-items:center; gap:10px; min-height:37px; text-align:right; padding:5px 7px; font-size:13px; color:#eef0f8;
+.sources button,.source-head { display:grid; width:100%; align-items:center; gap:10px; min-height:37px; text-align:right; padding:5px 7px; font-size:13px; color:#f0f0f0;
   grid-template-columns:minmax(100px,1fr) 54px 56px 66px; font-variant-numeric:tabular-nums; }
 .source-head { min-height:30px; color:#bfc4d2; font-size:12px; border-bottom:1px solid var(--border); }
 .source-head span:first-child,.source-name {text-align:left;}
@@ -362,7 +388,7 @@ h2 small { font-size:12px; margin-left:7px; font-weight:400; color:#c0c4d1; }
 .more {color:#ff9b99;}
 .less {color:#65edb3;}
 strong { text-align:right; font-weight:600; font-variant-numeric:tabular-nums; }
-@media(max-width:1150px){section{padding:16px;} .legend button{padding:8px;} .sources button{gap:7px;} }
+@media(max-width:1150px){.charts > section{padding:16px;} .legend button{padding:8px;} .sources button{gap:7px;} }
 @media(max-width:900px){.charts{grid-template-columns:1fr;} }
 @media(max-width:640px){
   .overview :deep(.page-header) {align-items:flex-start;}
@@ -378,7 +404,7 @@ strong { text-align:right; font-weight:600; font-variant-numeric:tabular-nums; }
   .legend {gap:0;}
   .legend button {padding:8px 3px;}
   .legend span {font-size:12px;gap:5px;}
-  .legend strong {font-size:20px;}
+  .legend strong {font-size:14px;}
   .sources button,.source-head {grid-template-columns:minmax(73px,1fr) 43px 45px 51px; gap:5px; padding-inline:0; font-size:12px;}
   .sources small {font-size:12px;}
   h2 small {letter-spacing:0;}

@@ -45,6 +45,5 @@ def persist_diagnosis(rec, out, trigger_type, batch_id=None,
             diag_repo.save_log(entry)
         return True
     except Exception as e:  # noqa: BLE001 - 落库失败不得影响诊断主流程
-        _logger.warning("诊断结果落库失败（已忽略）：%s: %s",
-                        type(e).__name__, e)
+        _logger.warning("诊断结果落库失败（%s）", type(e).__name__)
         return False

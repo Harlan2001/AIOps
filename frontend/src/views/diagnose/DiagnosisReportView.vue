@@ -12,8 +12,11 @@ import { callTimeline, queryRunStatus } from './diagnosisReport'
 
 const props = withDefaults(defineProps<{
   result: DiagnosisResult
+  inline?: boolean
   showInput?: boolean
   flow?: InvestigationWorkflowResult
+  locked?: boolean
+  pendingId?: string
   flowRunning?: string
   flowError?: string
 }>(), {
@@ -100,11 +103,11 @@ function rowsOf(cols?: string[], rows?: unknown[][]) {
 </script>
 
 <template>
-  <article class="diag">
+  <article class="diag" :class="{ inline }">
     <section class="block">
       <div class="root-box">
-        <div class="head">
-          <span class="head-type">{{ faultType }}</span>
+        <div v-if="!inline || faultMeta.length" class="head">
+          <span v-if="!inline" class="head-type">{{ faultType }}</span>
           <span v-for="m in faultMeta" :key="m.label" class="head-meta">
             <span class="head-meta-label">{{ m.label }}</span>{{ m.value }}
           </span>
@@ -118,7 +121,7 @@ function rowsOf(cols?: string[], rows?: unknown[][]) {
           首查候选 <code>{{ bis.snapshot_diagnosis.first_candidate.result_id }}</code>。
           {{ bis.snapshot_diagnosis.condition }}仍需同次调用证据确认。
         </p>
-        <div class="root-meta">
+        <div v-if="!inline" class="root-meta">
           {{ result.source || sourceLabel }}
         </div>
         <div v-if="finding?.source_refs?.length" class="root-src">
@@ -145,14 +148,14 @@ function rowsOf(cols?: string[], rows?: unknown[][]) {
     </section>
 
     <ReportEvidence v-if="analysis" section="path" :analysis="analysis" :flow="flow" />
-    <section class="block" data-part="steps">
+    <section v-if="flow || flowRunning || flowError || evidence.length || missingParams.length || sqlErrors.length || !inline" class="block" data-part="steps">
       <h2 class="block-title">排查过程与证据</h2>
       <p v-if="flowRunning === 'inspect'" role="status">正在关联日志和准备查询步骤…</p>
       <div v-if="flowError" class="degrade" role="alert">
         <p>{{ flowError }}</p>
-        <a-button size="small" :disabled="!!flowRunning" @click="$emit('inspect')">重新关联证据</a-button>
+        <a-button size="small" :disabled="locked || !!flowRunning" @click="$emit('inspect')">重新关联证据</a-button>
       </div>
-      <WorkflowExecution v-if="flow" :flow="flow" :running="flowRunning" @query="$emit('query', $event)" />
+      <WorkflowExecution v-if="flow" :flow="flow" :running="flowRunning" :locked="locked" :pending-id="pendingId" @query="$emit('query', $event)" />
       <p v-if="!flow && !flowRunning && !flowError && !evidence.length" class="empty-evidence">暂无平台取证步骤。</p>
 
       <!-- 非流程诊断的规则证据 -->
@@ -233,11 +236,11 @@ function rowsOf(cols?: string[], rows?: unknown[][]) {
         </div>
       </div>
       <div v-if="readonlyQueries.length" class="queries">
-        <details v-for="q in readonlyQueries" :key="q.id" class="query" open>
-          <summary>
+        <section v-for="q in readonlyQueries" :key="q.id" class="query">
+          <div class="query-title">
             <span class="q-tag">SQL {{ q.id }}</span>{{ q.title }}
             <small v-if="q.readonly" class="readonly-badge">只读</small>
-          </summary>
+          </div>
           <p v-if="q.precondition" class="q-precondition">前置条件：{{ q.precondition }}</p>
           <p class="q-purpose">{{ q.purpose }}</p>
           <pre class="q-sql">{{ q.sql }}</pre>
@@ -253,7 +256,7 @@ function rowsOf(cols?: string[], rows?: unknown[][]) {
               <code>{{ key }}</code> → {{ text }}
             </p>
           </div>
-        </details>
+        </section>
       </div>
     </section>
 
@@ -272,26 +275,30 @@ function rowsOf(cols?: string[], rows?: unknown[][]) {
       </template>
     </section>
 
-    <!-- ═══ 折叠区 ═══ -->
-    <a-collapse v-if="secondaryText || kbCards.length" ghost style="margin-top: 8px">
-      <a-collapse-panel v-if="secondaryText" key="sec" header="次要判断">
-        <pre class="raw">{{ secondaryText }}</pre>
-      </a-collapse-panel>
-      <a-collapse-panel v-if="kbCards.length" key="kb" :header="`知识库（${kbCards.length}）`">
+    <section v-if="secondaryText" class="block">
+      <h2 class="block-title">次要判断</h2>
+      <pre class="raw">{{ secondaryText }}</pre>
+    </section>
+    <section v-if="kbCards.length" class="block">
+      <h2 class="block-title">知识库 · {{ kbCards.length }} 条依据</h2>
         <div v-for="(c, idx) in kbCards" :key="idx" class="kb">
           <b>{{ c.title || '机制说明' }}</b>
           <p>{{ (c.required_facts ?? []).join('；') || '暂无' }}</p>
         </div>
-      </a-collapse-panel>
-    </a-collapse>
+    </section>
 
   </article>
 </template>
 
 <style scoped>
-.diag { overflow-wrap: anywhere; font-size: 15px; line-height: 1.8; color: var(--text-primary); max-width: 100%; }
+.diag { overflow-wrap: anywhere; font-size: 14px; line-height: 1.8; color: var(--text-primary); max-width: 100%; }
 
-/* ── 头部 ── */
+.inline .block { padding:8px 0; }
+.inline .block:first-child { padding-top:0; }
+.inline .block-title { font-size:14px; font-weight:550; margin-bottom:6px; }
+.inline .root-text { margin:0; font-size:15px; line-height:1.8; }
+.inline ul { margin:4px 0; padding-left:20px; }
+.inline .block > p { margin-bottom:4px; }
 .head {
   display: flex; align-items: baseline; flex-wrap: wrap;
   gap: 4px 16px; margin-bottom: 6px;
@@ -323,7 +330,7 @@ function rowsOf(cols?: string[], rows?: unknown[][]) {
 .cause-logic { font-size: 12px; color: var(--text-muted); white-space: pre-wrap; margin: 4px 0 0; font-family: inherit; }
 .queries { display: flex; flex-direction: column; gap: 8px; }
 .query { background: var(--surface-subtle); border: 1px solid var(--border-soft); border-radius: var(--radius-sm); }
-.query summary { padding: 8px 12px; cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 8px; }
+.query .query-title { padding: 8px 12px; font-size: 13px; font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 8px; }
 .q-tag { font-size: 11px; font-weight: 700; color: var(--text-secondary); background: var(--surface-hover, #eef); padding: 1px 6px; border-radius: 3px; }
 .readonly-badge { font-size: 10px; color: var(--success); border: 1px solid var(--success); padding: 0 4px; border-radius: 3px; margin-left: auto; }
 .q-purpose { font-size: 12px; color: var(--text-secondary); padding: 0 12px 4px; margin: 0; }
@@ -385,7 +392,7 @@ function rowsOf(cols?: string[], rows?: unknown[][]) {
 .root-meta { font-size: 12px; color: var(--text-secondary); }
 .root-src { margin-top: 6px; font-size: 12px; color: var(--text-muted); }
 
-/* ── 折叠 ── */
+/* 原始文本和知识依据 */
 .raw { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.6 ui-monospace, monospace;
   padding: 10px; background: var(--surface-subtle); border-radius: 4px; max-height: 300px; overflow: auto; }
 .kb { padding: 10px 12px; background: var(--surface-subtle); border-radius: 4px; margin-bottom: 6px; }

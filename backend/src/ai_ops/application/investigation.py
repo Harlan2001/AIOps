@@ -20,14 +20,14 @@ def investigate_bis(svc, text, database_action=None):
     return bis_call_investigation.run(analysis, database_action=database_action)
 
 
-def investigate_workflow(svc, text, action="inspect", run_id=None, step_id=None):
-    diagnostic = _inspect(svc, text)
+def investigate_workflow(svc, text, action="inspect", run_id=None, step_id=None, revision=1):
     try:
         if action == "inspect":
-            return workflow.inspect_case(text, diagnostic)
+            return workflow.inspect_case(text, _inspect(svc, text))
         if not run_id or not step_id:
             raise InvalidInput("请先关联证据，再执行本次报告中的具体查询步骤。")
-        return workflow.query_step(text, diagnostic, run_id, step_id)
+        return workflow.query_step(text, lambda: _inspect(svc, text), run_id, step_id,
+                                   revision=revision, action=action)
     except workflow.WorkflowChanged as error:
         raise Conflict(str(error)) from error
     except workflow.WorkflowUnavailable as error:

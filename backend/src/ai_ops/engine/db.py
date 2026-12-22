@@ -67,9 +67,14 @@ def _dsn(cfg):
 
 
 def get_conn():
-    cfg = load_config("db", required=True)
+    return open_gauss(load_config("db", required=True))
+
+
+def open_gauss(cfg):
+    """只建立指定连接。业务查询与诊断仓储各自决定配置来源。"""
     try:
-        return py_opengauss.open(_dsn(cfg))
+        # 限制单次建连等待，避免内网不通时监控请求持续占用线程。不会限制查询执行时间。
+        return py_opengauss.open(_dsn(cfg), connect_timeout=3)
     except DatabaseUnavailable:
         raise
     except Exception as e:
