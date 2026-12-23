@@ -6,6 +6,8 @@ import { BarChartOutlined, TableOutlined, CheckCircleOutlined, CloseCircleOutlin
 import type { EChartsOption } from 'echarts'
 import { getRules } from '@/api/meta'
 import { getDiagnosisStats } from '@/api/diagnoses'
+import OperationsSummary from '@/components/operations/OperationsSummary.vue'
+import { account } from '@/stores/account'
 import BusinessOverview from './BusinessOverview.vue'
 import InspectionPanel from './InspectionPanel.vue'
 import BaseChart from '@/components/BaseChart.vue'
@@ -241,6 +243,7 @@ const trend = computed<EChartsOption>(() => ({
       <button :aria-pressed="showStats" @click="switchView(true)">诊断统计</button>
     </nav>
     <template v-if="!showStats">
+      <OperationsSummary v-if="account.enabled" />
       <BusinessOverview />
       <InspectionPanel />
     </template>

@@ -45,11 +45,7 @@ def offline(tmp_path, monkeypatch):
     from ai_ops.application import inspections
 
     monkeypatch.setenv("AIOPS_STATE_DIR", str(tmp_path))
-    monkeypatch.setattr(inspections, "_events", {})
-    monkeypatch.setattr(inspections, "_thresholds", {})
-    monkeypatch.setattr(inspections.events, "_reviews", {})
-    monkeypatch.setattr(inspections.feedback, "_reports", {})
-    monkeypatch.setattr(inspections.tasks, "_plans", {})
+    monkeypatch.setattr(inspections.state, "current", inspections.state.InspectionState())
     stamp = datetime.now(inspections.SHANGHAI).isoformat()
 
     def write(platform="iquant", **updates):
@@ -123,7 +119,7 @@ def test_review_timeout_and_read_failure(offline, monkeypatch):
     client, write, _ = offline
     write()
     checks = business_checks("iquant")["checks"]
-    event = inspections._events["iquant", "mock", "volume"]
+    event = inspections.state.current.events["iquant", "mock", "volume"]
     event["expires"] -= timedelta(minutes=6)
     assert "token" not in business_checks("iquant")["checks"]["volume"]
 
@@ -570,6 +566,132 @@ def test_manual_handling_requires_verification(offline):
     assert current["event_id"] != event_id and not current["incident"]["handling"]
 
 
+def test_real_conflict_never_recovers_without_new_sample(offline):
+    from datetime import datetime, timedelta
+
+    _, write, stamp = offline
+    write(source="snapshot")
+    first = business_checks("iquant")["checks"]["volume"]
+    write(source="snapshot", live={"checked_at": stamp, "volume": {"value": 0, "limit": 120}})
+    assert business_checks("iquant")["checks"]["volume"]["status"] == "invalid"
+    fresh = (datetime.fromisoformat(stamp) + timedelta(microseconds=1)).isoformat()
+    write(source="snapshot", live={"checked_at": fresh, "volume": {"value": 0, "limit": 120}})
+    assert business_checks("iquant")["checks"]["volume"]["recovered_id"] == first["event_id"]
+
+
+def test_frequency_window_and_plan_sampling(offline):
+    from datetime import datetime, timedelta
+
+    from ai_ops.application import inspections
+    from ai_ops.application.inspection import tasks
+
+    _, write, _ = offline
+    now = datetime(2026, 12, 23, 14, 30, tzinfo=inspections.SHANGHAI)
+    point = {"value": 1, "limit": 2}
+    for age, status in [(299, "normal"), (300, "stale")]:
+        stamp = now - timedelta(seconds=age)
+        assert inspections.judge(point, stamp, now, key="frequency")["status"] == status
+    write(live={"checked_at": stamp.isoformat(), "volume": point})
+    tasks.schedule("iquant", "live", "14:30", ("volume",), now)
+    tasks.run("iquant", "live", now.isoformat(), now, inspections._evaluate)
+    plan = tasks.overview("iquant", now)
+    assert plan["totals"]["unknown"] == 1
+    assert plan["plans"][0]["runs"][0]["items"]["volume"]["status"] == "stale"
+    assert not inspections.state.current.events
+
+
+def test_futures_separate_from_totals_and_mock(offline, monkeypatch):
+    from ai_ops.dimple import futures
+
+    client, write, stamp = offline
+    monkeypatch.setenv("AIOPS_DIMPLE_FUTURES_ENABLED", "true")
+    monkeypatch.setattr(futures, "summary", lambda: {"status": "available", "count": 5,
+                                                     "checked_at": stamp})
+    result = client.get("/v1/inspections?platform=dimple").json()
+    assert result["futures"]["count"] == 5
+    assert result["checks"]["volume"]["status"] == "missing"
+    assert "futures" not in business_checks("iquant")
+    write(platform="dimple")
+    assert "futures" not in business_checks("dimple")
+
+
+def test_futures_data_quality(monkeypatch):
+    from datetime import datetime
+
+    from ai_ops.dimple import futures
+
+    monkeypatch.setattr(futures, "load_config", lambda *a, **k: {})
+    now = datetime(2026, 12, 23, 10)
+    for day, count, expected in [("20261222", 5, "day_mismatch"), ("20261223", 0, "missing"),
+                                 ("20261223", 5, "available")]:
+        rows = [(day, "20261221", count, 7)]
+        monkeypatch.setattr(futures, "query_readonly_snapshot", lambda *a: ([], rows))
+        result = futures._read(now)
+        assert result["status"] == expected and result["previous_count"] == 7
+        assert ("count" in result) == (expected == "available")
+
+
+def test_bond_counts_scope_and_quality(offline, monkeypatch):
+    from ai_ops.iquant import bond_deals
+
+    client, write, _ = offline
+    monkeypatch.setenv("AIOPS_IQUANT_BOND_DB_ENABLED", "true")
+    monkeypatch.setattr(bond_deals, "summary", lambda: {
+        "status": "missing", "checked_at": "2026-12-23T10:00:00+08:00",
+        "previous_day": "2026-12-21", "previous_count": 4})
+    data = client.get("/v1/inspections?platform=iquant").json()
+    assert data["bond"]["previous_count"] == 4 and "count" not in data["bond"]
+    assert data["checks"]["volume"]["status"] == "missing"
+    assert "bond" not in business_checks("dimple")
+    write()
+    assert "bond" not in business_checks("iquant")
+
+
+@pytest.mark.parametrize("counts,expected", [
+    ((3, 3, 3), "available"), ((3, 2, 3), "review"), ((3, 2, 2), "review")])
+def test_bond_counts_do_not_assume_corrections_or_duplicates(monkeypatch, counts, expected):
+    from datetime import datetime
+
+    from ai_ops.iquant import bond_deals
+
+    def query(sql, params, cfg):
+        assert "bond.t_bond_deals" in sql and "bond.t_his_bond_deals" in sql
+        assert params == {"today": "20261223"} and cfg["enabled"]
+        return [], [("20261223", *counts), ("20261222", 2, 1, 1)]
+
+    monkeypatch.setenv("AIOPS_IQUANT_BOND_DB_ENABLED", "true")
+    monkeypatch.setattr(bond_deals, "query_readonly_snapshot", query)
+    data = bond_deals._read(datetime(2026, 12, 23, 10))
+    assert data["status"] == expected
+    assert ("count" in data) == (expected == "available")
+    assert "previous_count" not in data and data["previous_review"]
+
+
+def test_iquant_preopen_requires_complete_evidence(offline, monkeypatch):
+    from ai_ops.iquant.preopen import metrics
+
+    client, _, stamp = offline
+    cfg = {"enabled": True, "channels": [{"id": "ch"}],
+           "bis_init": {"required_tasks": [{"task_id": "t"}]}}
+    monkeypatch.setattr(metrics, "load_config", lambda _: cfg)
+    dims = {"bis_init": {"tasks": {"t": {"status": "1"}}, "state": "fail"},
+            "trade_channels": {"state": "fail", "channels": [
+                {"id": "ch", "state": "fail", "session_status": "disconnected"}]}}
+    path = paths.state_file("iquant_preopen_status")
+    raw = {"source": "iquant_preopen", "status": "ok", "checked_at": stamp,
+           "calendar": {"session": "pre_open"}, "dimensions": dims}
+    path.write_text(json.dumps(raw))
+    result = client.get("/v1/inspections?platform=iquant").json()
+    assert result["phases"]["pre"]["origin"] == "iquant_preopen"
+    assert result["checks"]["initialization"]["delta"] == 1
+    assert result["checks"]["channel_missing"]["status"] == "alert"
+    assert result["checks"]["board_missing"]["status"] == "missing"
+    dims["bis_init"]["tasks"] = {}
+    dims["trade_channels"]["channels"][0]["session_status"] = "evidence_unavailable"
+    path.write_text(json.dumps(raw))
+    assert business_checks("iquant")["source"] == "missing"
+
+
 def test_manual_plans_count_latest_attempt_only(offline):
     client, write, stamp = offline
     url = "/v1/inspections/plans"
@@ -604,10 +726,10 @@ def test_manual_plans_count_latest_attempt_only(offline):
 def test_plan_due_boundary_and_retention(monkeypatch):
     from datetime import datetime, timedelta
 
-    from ai_ops.application import inspection_tasks as tasks
+    from ai_ops.application.inspection import tasks
     from ai_ops.application.inspections import SHANGHAI
 
-    monkeypatch.setattr(tasks, "_plans", {})
+    monkeypatch.setattr(tasks.state, "current", tasks.state.InspectionState())
     now = datetime(2026, 12, 22, 9, 0, tzinfo=SHANGHAI)
     tasks.schedule("iquant", "live", "09:01", ("volume",), now)
     assert tasks.overview("iquant", now)["totals"]["due"] == 0

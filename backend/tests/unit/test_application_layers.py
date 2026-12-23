@@ -113,3 +113,15 @@ def test_health_only_exposes_public_fields():
     assert result["status"] == "degraded"
     assert result["gauss"] == {"ok": False, "msg": "不可达"}
     assert result["rules_count"] == 1 and result["noise_keywords"] == 2
+
+
+def test_manual_batch_defers_same_snapshot_as_single():
+    svc = Mock()
+    svc.diagnose_many_isolated.return_value = []
+    item = {"text": "offline", "platform": "iquant", "text_source": "iquant_log"}
+    diagnosis.diagnose(svc, **item)
+    diagnosis.batch_diagnose(svc, items=[item])
+    single = svc.diagnose_rule_only.call_args.args[0]
+    batch = svc.diagnose_many_isolated.call_args.args[0][0]
+    assert single == batch
+    assert batch["defer_business_snapshot"] is True

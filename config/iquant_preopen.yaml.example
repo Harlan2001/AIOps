@@ -6,8 +6,7 @@
 # 三个维度：
 #   1. bis 基础信息就绪 —— bis 服务健康 + 每日初始化任务全部成功
 #   2. 核心服务就绪     —— commons / front / risk actuator 健康
-#   3. 交易通道连通     —— CFETS / SGE / SHFE 通道 session 日志证据
-#                          （CFETS 已确认：front_cmdm 的 "Received logon response"）
+#   3. 交易通道连通     —— 网络连接和最新心跳中的必需会话
 
 # 功能总开关。false（默认）不启动；true 时 FastAPI 启动注册开盘前定时检查。
 enabled: false
@@ -15,6 +14,9 @@ enabled: false
 # 开盘前检查时间（本地时间 HH:MM）。银行间 09:00 开盘，提前 10 分钟即 08:50。
 # 定时任务内部还会校验交易日，非交易日（周末/节假日）自动跳过。
 check_time: "08:50"
+
+# 仅在执行检查时校验心跳时间。过期或无法解析的心跳不能证明会话连通。
+session_log_window_minutes: 1
 
 # actuator HTTP 调用超时（秒）；四个端点并发探测，整轮耗时上限约为此值。
 http_timeout_seconds: 5

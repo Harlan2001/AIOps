@@ -377,3 +377,69 @@ def test_start_position_end_then_growth(monkeypatch, tmp_path):
         cursor=LC.LogCursorStore(path=path))
     assert s["diagnosed"] == 1
     assert s["bytes_read"] == len(MYSTERY_BYTES)
+
+
+def test_events_survive_split_headers_stack_and_short_reads(monkeypatch, tmp_path):
+    class ShortRead(FakeSsh):
+        def read_range(self, path, offset, length):
+            return super().read_range(path, offset, min(17, length))
+
+    monkeypatch.setattr(LC, "load_log_config", lambda: _enabled_cfg(max_bytes_per_run=50))
+    path = "/x/runtime.log"
+    raw = NPE_BYTES + MYSTERY_BYTES
+    svc = FakeSvc()
+    ssh = ShortRead({path: raw})
+    size = 0
+    for _ in range(40):
+        cursor = LC.LogCursorStore(tmp_path / "cursor.json")
+        result = LC.run_log_collection(svc=svc, client=ssh, cursor=cursor)
+        size += result["bytes_read"]
+        if not result["truncated"]:
+            break
+    assert size == len(raw)
+    assert cursor.file_state(_fkey(path))["offset"] == len(raw)
+    records = [row["log_event"] for rows, _ in svc.calls for row in rows]
+    assert len(records) == 2
+    assert "NullPointerException" in records[0]
+    assert "MysteryFailure" in records[1]
+    assert "NullPointerException" not in (tmp_path / "cursor.json").read_text()
+
+
+def test_missing_tail_after_restart_rewinds_to_event_boundary(monkeypatch, tmp_path):
+    path = "/x/runtime.log"
+    monkeypatch.setattr(LC, "load_log_config", lambda: _enabled_cfg(max_bytes_per_run=55))
+    svc = FakeSvc()
+    ssh = FakeSsh({path: NPE_BYTES})
+    monkeypatch.setattr(LC.chunks, "_TAILS", LC.chunks.OrderedDict())
+    for attempt in range(10):
+        if attempt == 1:
+            LC.chunks._TAILS.clear()
+        result = LC.run_log_collection(svc=svc, client=ssh, cursor=LC.LogCursorStore(tmp_path / "c.json"))
+        if not result["truncated"]:
+            break
+    assert not result["truncated"]
+    assert len(svc.calls) == 1
+    assert "Svc.java:123" in svc.calls[0][0][0]["log_event"]
+
+
+def test_invalid_pending_length_cannot_skip_log_bytes(tmp_path):
+    import pytest
+
+    path = tmp_path / "log.json"
+    path.write_text('{"files": {"test": {"offset": 5, "pending": -1}}}', encoding="utf-8")
+    with pytest.raises(ValueError, match="待重读"):
+        LC.LogCursorStore(path=path)
+
+
+def test_unfinished_last_line_waits_for_append(monkeypatch, tmp_path):
+    monkeypatch.setattr(LC, "load_log_config", lambda: _enabled_cfg())
+    path = "/x/runtime.log"
+    svc = FakeSvc()
+    cursor = LC.LogCursorStore(tmp_path / "cursor.json")
+    partial = MYSTERY_BYTES.rstrip(b"\r\n")
+    ssh = FakeSsh({path: partial})
+    assert LC.run_log_collection(svc=svc, client=ssh, cursor=cursor)["truncated"]
+    idle = LC.run_log_collection(svc=svc, client=ssh, cursor=cursor)
+    assert idle["truncated"] and not idle["bytes_read"] and not svc.calls
+    result = LC.run_log_collection(svc=svc, client=FakeSsh({path: partial + b"\n"}), cursor=cursor)
+    assert not result["truncated"] and result["diagnosed"] == 1

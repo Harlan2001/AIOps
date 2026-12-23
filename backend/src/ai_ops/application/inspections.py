@@ -1,132 +1,21 @@
-"""读取平台独立的业务巡检汇总，不执行现场查询或返回原始业务记录。"""
-import json
-import math
+"""业务巡检用例入口。统一控制并发和范围，快照解析、指标判断与报告各自维护。"""
+
 import re
-from datetime import datetime, timedelta, timezone
-from threading import Lock
+from datetime import datetime, timedelta
 from uuid import uuid4
 
-from ai_ops import paths
-from ai_ops.application import Conflict, Unavailable
-from ai_ops.application import inspection_events as events
-from ai_ops.application import inspection_feedback as feedback
-from ai_ops.application import inspection_tasks as tasks
-from ai_ops.application.inspection_evidence import inspect_log
+from ai_ops.application import Conflict
+from ai_ops.application.inspection import events, feedback, replay, reports, state, tasks
+from ai_ops.application.inspection.evidence import inspect_log
+from ai_ops.application.inspection.rules import GUIDES, METRICS, SHANGHAI, judge
+from ai_ops.application.inspection.snapshots import read_snapshot as _read
 from ai_ops.application.inspection_graph import InspectionRun
-
-METRICS = {
-    "pre": ("initialization", "board_missing", "channel_missing"),
-    "live": ("volume", "frequency", "novel", "failures"),
-    "post": ("daily_volume", "clearing", "unmatched"),
-}
+from ai_ops.config import bond_inspection_enabled, futures_inspection_enabled
+from ai_ops.dimple import futures
+from ai_ops.iquant import bond_deals
 
 
-def _number(value):
-    return (type(value) in (int, float) and math.isfinite(value) and value >= 0)
-
-
-def _baseline(item):
-    """同期区间只作独立提示，不能替代业务上限或证明恢复。"""
-    samples = item.get("baseline")
-    pct = item.get("band_pct")
-    if samples is None and pct is None:
-        return None
-    if (not isinstance(samples, list) or len(samples) > 60
-            or any(not _number(n) or n > 10**12 for n in samples)
-            or not _number(pct) or not 0 < pct <= 100):
-        return {"direction": "invalid", "text": "同期样本或波动范围无效"}
-    if len(samples) < 5:
-        return {"direction": "insufficient", "text": "同期样本不足 5 个"}
-    mean = sum(samples) / len(samples)
-    if mean == 0:
-        return {"direction": "insufficient", "text": "同期均值为零，无法计算变化比例"}
-    width = mean * pct / 100
-    low, high = mean - width, mean + width
-    value = item["value"]
-    direction = "up" if value > high else "down" if value < low else "inside"
-    label = {"up": "高于同期范围", "down": "低于同期范围", "inside": "处于同期范围"}[direction]
-    return {"direction": direction, "mean": mean, "low": low, "high": high, "size": len(samples),
-            "text": f"{label} · {len(samples)} 个样本均值 {mean:g}，参考区间 {low:g} 至 {high:g}"}
-
-
-def _read(platform, *, replay_at=None):
-    """各时段单独记录采集时间，避免拿昨天的清算结果当今天的告警。"""
-    if platform not in ("iquant", "dimple"):
-        raise ValueError("无效平台")
-    path = paths.state_file(platform + "_business_checks")
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-        if not isinstance(data, dict) or data.get("platform") != platform:
-            raise ValueError
-        source = data.get("source", "snapshot")
-        if source not in ("snapshot", "mock"):
-            raise ValueError
-        phases = {}
-        for name, keys in METRICS.items():
-            if name not in data:
-                continue
-            raw = data[name]
-            if not isinstance(raw, dict):
-                raise ValueError
-            stamp = datetime.fromisoformat(raw["checked_at"])
-            if len(raw["checked_at"]) < 16:
-                raise ValueError
-            stamp = stamp.replace(tzinfo=stamp.tzinfo or SHANGHAI).astimezone(SHANGHAI)
-            items = {}
-            bands = {}
-            for key in keys:
-                item = raw.get(key)
-                if item is None:
-                    continue
-                if not isinstance(item, dict) or not _number(item.get("value")):
-                    raise ValueError
-                if any(item.get(k) is not None and not _number(item[k]) for k in ("limit", "average")):
-                    raise ValueError
-                if band := _baseline(item):
-                    bands[key] = band
-                items[key] = {k: item[k] for k in ("value", "average", "limit")
-                              if _number(item.get(k))}
-            phases[name] = {"checked_at": stamp.isoformat(), "metrics": items}
-            if bands:
-                phases[name]["bands"] = bands
-        result = {"platform": platform, "phases": phases, "source": source}
-        if source == "mock" and "mock_events" in data and replay_at is not None:
-            try:
-                result["log_replay"] = events.replay(data["mock_events"], replay_at, platform)
-            except (ValueError, TypeError, KeyError, OverflowError):
-                result["log_replay"] = {"invalid": True}
-        return result
-    except FileNotFoundError:
-        return {"platform": platform, "phases": {}, "source": "missing"}
-    except (ValueError, OSError, TypeError, KeyError, OverflowError) as exc:
-        raise Unavailable("业务巡检快照不可用，请核对平台、时间和指标格式") from exc
-
-SHANGHAI = timezone(timedelta(hours=8))
-# 只按固定平台、来源和指标索引，最多 40 条。读取与状态更新串行，避免并发轮询重复开单。
-_lock = Lock()
-_events = {}
-_thresholds = {}  # 仅两个平台的十个固定指标，按上海自然日失效。
-GUIDES = {
-    "board_missing": ("看板缺项", "项", "逐项对照预期清单与发布记录，区分未生成和未发布。"),
-    "volume": ("交易量超限", "笔", "核对同一时点的成交汇总，按成交编号排查重复上报。"),
-    "clearing": ("清算超时", "分钟", "核对清算启动时间与批次完成记录，定位未完成批次。"),
-}
-
-
-def _judge(point, stamp, now):
-    if not point:
-        return {"status": "missing"}
-    if stamp > now + timedelta(minutes=1):
-        return {"status": "invalid"}
-    if stamp.date() != now.date():
-        return {"status": "stale"}
-    if "limit" not in point:
-        return {"status": "unconfigured"}
-    delta = point["value"] - point["limit"]
-    return {"status": "alert" if delta > 0 else "normal", "delta": delta}
-
-
-def _start_run(platform, key, evidence):
+def _start_run(platform: str, key, evidence) -> InspectionRun:
     """回调只绑定本次指标的时间、值和上限。图恢复后重新读取，不信任客户端回传值。"""
     stamp, value, limit = evidence
 
@@ -137,8 +26,11 @@ def _start_run(platform, key, evidence):
         point = raw and raw["metrics"].get(key)
         if data["source"] != "mock" or not point:
             raise Conflict("模拟快照已不可用，请刷新巡检")
-        if ((datetime.fromisoformat(raw["checked_at"]), point["value"], point.get("limit")) != evidence
-                or _judge(point, stamp, datetime.now(SHANGHAI))["status"] != "alert"):
+        if (
+            datetime.fromisoformat(raw["checked_at"]),
+            point["value"],
+            point.get("limit"),
+        ) != evidence or judge(point, stamp, datetime.now(SHANGHAI))["status"] != "alert":
             raise Conflict("证据变化，请刷新巡检")
 
     def collect():
@@ -147,21 +39,21 @@ def _start_run(platform, key, evidence):
     return InspectionRun(key, value, limit, verify, collect)
 
 
-def _draft(platform, metric, now):
-    saved = _thresholds.get((platform, metric))
+def _draft(platform: str, metric: str, now: datetime) -> dict:
+    saved = state.current.thresholds.get((platform, metric))
     return saved if saved and saved["day"] == now.date() else {"revision": 0, "limit": None}
 
 
-def _preview(draft, point, stamp, now):
+def _preview(draft, point, stamp, now: datetime) -> dict:
     result = {"revision": draft["revision"], "limit": draft["limit"]}
     if draft["limit"] is not None:
-        result.update(_judge({**point, "limit": draft["limit"]}, stamp, now))
+        result.update(judge({**point, "limit": draft["limit"]}, stamp, now))
     return result
 
 
-def save_threshold(platform, metric, checked_at, limit, revision):
+def save_threshold(platform: str, metric: str, checked_at, limit, revision: int) -> dict:
     """草稿只用于比较，不进入事件、诊断、处置或巡检任务的正式判定。"""
-    with _lock:
+    with state.lock:
         now = datetime.now(SHANGHAI)
         data = _read(platform)
         phase = next((k for k, keys in METRICS.items() if metric in keys), None)
@@ -170,103 +62,165 @@ def save_threshold(platform, metric, checked_at, limit, revision):
         if data["source"] != "mock" or not point or raw["checked_at"] != checked_at:
             raise Conflict("仅支持当前模拟采样，请刷新")
         stamp = datetime.fromisoformat(checked_at)
-        prior = _events.get((platform, "mock", metric))
-        if ((prior and stamp < prior["stamp"]) or
-                _judge(point, stamp, now)["status"] in ("stale", "invalid")):
+        prior = state.current.events.get((platform, "mock", metric))
+        if (prior and stamp < prior["stamp"]) or judge(point, stamp, now, key=metric)["status"] in (
+            "stale",
+            "invalid",
+        ):
             raise Conflict("采样时间无效")
         if _draft(platform, metric, now)["revision"] != revision:
             raise Conflict("草稿已变化，请刷新")
         draft = {"day": now.date(), "revision": revision + 1, "limit": limit}
-        _thresholds[platform, metric] = draft
+        state.current.thresholds[platform, metric] = draft
         return _preview(draft, point, stamp, now)
 
 
-def _evaluate(platform, now, *, mock_only=False):
+def _check_metric(platform, source, phase, key, raw, stamp, now) -> dict:
+    point = raw["metrics"].get(key) if raw else None
+    result = {"phase": phase, **judge(point, stamp, now, key=key)}
+    identity = platform, source, key
+    prior = state.current.events.get(identity)
+    if (
+        raw
+        and key in raw.get("bands", {})
+        and result["status"] in ("alert", "normal", "unconfigured")
+    ):
+        result["baseline"] = raw["bands"][key]
+    if (
+        source == "mock"
+        and result["status"] in ("normal", "alert", "unconfigured")
+        and (not prior or stamp >= prior["stamp"])
+    ):
+        result["draft"] = _preview(_draft(platform, key, now), point, stamp, now)
+    # 缺测和历史值都不能证明恢复。拒绝倒序快照覆盖较新的判断。
+    if result["status"] not in ("alert", "normal"):
+        return result
+    if prior and stamp < prior["stamp"]:
+        result.pop("baseline", None)
+        result.update(status="stale")
+        return result
+    # 真实快照同一时刻出现不同数值或上限，无法判断哪份是订正值。
+    # 不凭冲突数据打开或关闭事件。模拟快照仍允许原地编辑演示。
+    if source == "snapshot" and prior and stamp == prior["stamp"]:
+        if prior["evidence"] != (stamp, point["value"], point["limit"]):
+            return {"phase": phase, "status": "invalid"}
+    history = events.history(prior, stamp)
+    if result["status"] == "normal":
+        if prior and prior.get("id") and prior["stamp"].date() == stamp.date():
+            result["recovered_id"] = prior["id"]
+            history.append(
+                {
+                    **events.describe(prior, now),
+                    "recovered_at": stamp.isoformat(),
+                    "seconds": int((stamp - prior["stats"]["first"]).total_seconds()),
+                }
+            )
+        state.current.events[identity] = {
+            "stamp": stamp,
+            "history": history,
+            "evidence": (stamp, point["value"], point["limit"]),
+        }
+        return result
+    _record_alert(result, identity, prior, history, point, stamp, now)
+    return result
+
+
+def _record_alert(result, identity, prior, history, point, stamp, now) -> None:
+    platform, source, key = identity
+    new = not prior or not prior.get("id") or prior["stamp"].date() != stamp.date()
+    event = {"id": uuid4().hex} if new else prior
+    evidence = (stamp, point["value"], point["limit"])
+    if event.get("evidence") != evidence:
+        # 证据变化后保留事件编号，更新会话上下文，防止上一轮的取证结论串入。
+        event = {
+            "id": event["id"],
+            "stamp": stamp,
+            "evidence": evidence,
+            "context_id": uuid4().hex,
+            "token": uuid4().hex,
+            "expires": now + timedelta(minutes=5),
+            "stage": ("pending" if source == "mock" else "snapshot")
+            if key in GUIDES
+            else "general",
+        }
+        if event["stage"] == "pending":
+            event["run"] = _start_run(platform, key, evidence)
+            event["nodes"] = event["run"].nodes
+    event.update(history=history, stats=events.observe(prior, new, stamp, point))
+    result["incident"] = events.describe(event, now)
+    state.current.events[identity] = event
+    result.update(event_id=event["id"], opened=new)
+    if key in GUIDES:
+        result["context_id"] = event["context_id"]
+        result["workflow"] = workflow(event, now)
+        title, unit, guide = GUIDES[key]
+        result["report"] = (
+            f"{title} · {key} / v1\n实际 {point['value']} {unit} > 上限 {point['limit']} {unit}，"
+            f"超出 {result['delta']:g} {unit}。当前证据仅说明超限，原因待核实。\n排查建议：{guide}"
+        )
+        if source == "mock" and event["token"] and now < event["expires"]:
+            result["token"] = event["token"]
+
+
+def _evaluate(platform: str, now: datetime, *, mock_only=False, plan=None) -> dict:
     data = _read(platform, replay_at=now)
     if mock_only and data["source"] != "mock":
         raise Conflict("仅支持模拟快照")
     checks = data["checks"] = {}
     for phase, keys in METRICS.items():
+        if plan and phase != plan["phase"]:
+            continue
         raw = data["phases"].get(phase)
         stamp = datetime.fromisoformat(raw["checked_at"]) if raw else None
         for key in keys:
-            point = raw["metrics"].get(key) if raw else None
-            result = checks[key] = {"phase": phase, **_judge(point, stamp, now)}
-            identity = platform, data["source"], key
-            prior = _events.get(identity)
-            if raw and key in raw.get("bands", {}) and result["status"] in ("alert", "normal", "unconfigured"):
-                result["baseline"] = raw["bands"][key]
-            if (data["source"] == "mock" and result["status"] in ("normal", "alert", "unconfigured")
-                    and (not prior or stamp >= prior["stamp"])):
-                result["draft"] = _preview(_draft(platform, key, now), point, stamp, now)
-            # 缺测和历史值都不能证明恢复。拒绝倒序快照覆盖较新的判断。
-            if result["status"] not in ("alert", "normal"):
+            if (
+                plan
+                and stamp
+                and stamp < datetime.fromisoformat(plan["due"])
+                and key in raw["metrics"]
+            ):
+                checks[key] = {"phase": phase, "status": "stale"}
                 continue
-            if prior and stamp < prior["stamp"]:
-                result.pop("baseline", None)
-                result.update(status="stale")
-                continue
-            history = events.history(prior, stamp)
-            if result["status"] == "normal":
-                if prior and prior.get("id") and prior["stamp"].date() == stamp.date():
-                    result["recovered_id"] = prior["id"]
-                    history.append({**events.describe(prior, now), "recovered_at": stamp.isoformat(),
-                                    "seconds": int((stamp - prior["stats"]["first"]).total_seconds())})
-                _events[identity] = {"stamp": stamp, "history": history}
-                continue
-            new = not prior or not prior.get("id") or prior["stamp"].date() != stamp.date()
-            event = {"id": uuid4().hex} if new else prior
-            evidence = (stamp, point["value"], point["limit"])
-            if event.get("evidence") != evidence:
-                # 证据变化后保留事件编号，更新会话上下文，防止上一轮的取证结论串入。
-                event = {"id": event["id"], "stamp": stamp, "evidence": evidence,
-                         "context_id": uuid4().hex, "token": uuid4().hex,
-                         "expires": now + timedelta(minutes=5),
-                         "stage": ("pending" if data["source"] == "mock" else "snapshot") if key in GUIDES else "general"}
-                if event["stage"] == "pending":
-                    event["run"] = _start_run(platform, key, evidence)
-                    event["nodes"] = event["run"].nodes
-            event.update(history=history, stats=events.observe(prior, new, stamp, point))
-            result["incident"] = events.describe(event, now)
-            _events[identity] = event
-            result.update(event_id=event["id"], opened=new)
-            if key in GUIDES:
-                result["context_id"] = event["context_id"]
-                result["workflow"] = workflow(event, now)
-                title, unit, guide = GUIDES[key]
-                result["report"] = (
-                    f"{title} · {key} / v1\n实际 {point['value']} {unit} > 上限 {point['limit']} {unit}，"
-                    f"超出 {result['delta']:g} {unit}。当前证据仅说明超限，原因待核实。\n排查建议：{guide}"
-                )
-                if data["source"] == "mock" and event["token"] and now < event["expires"]:
-                    result["token"] = event["token"]
+            checks[key] = _check_metric(platform, data["source"], phase, key, raw, stamp, now)
+    if plan:
+        return data
     if data["source"] == "mock":
         data["feedback"] = feedback.summary(platform, now)
-    data["self_check"] = events.self_check(data, GUIDES)
+    data["self_check"] = reports.self_check(data, GUIDES)
     if data["source"] != "missing":
-        data["summary"] = events.summarize(data, _events, now)
+        data["summary"] = events.summarize(data, state.current.events, now)
     return data
 
 
-def business_checks(platform):
-    with _lock:
-        return _evaluate(platform, datetime.now(SHANGHAI))
+def business_checks(platform: str) -> dict:
+    with state.lock:
+        data = _evaluate(platform, datetime.now(SHANGHAI))
+    # 分品种单列，避免汇入全平台总量。模拟演示不连接业务库。
+    if data["source"] == "mock":
+        return data
+    if platform == "dimple" and futures_inspection_enabled():
+        data["futures"] = futures.summary()
+    if platform == "iquant" and bond_inspection_enabled():
+        data["bond"] = bond_deals.summary()
+    return data
 
 
-def rate_report(**fields):
-    with _lock:
+def rate_report(**fields) -> dict:
+    with state.lock:
         return feedback.submit(**fields, now=datetime.now(SHANGHAI))
 
 
-def review_unknown(platform, group_id, revision, operation):
-    with _lock:
+def review_unknown(platform: str, group_id: str, revision: int, operation: str) -> dict:
+    with state.lock:
         now = datetime.now(SHANGHAI)
         data = _read(platform, replay_at=now)
-        return events.review(platform, data.get("log_replay", {}), group_id, revision, operation, now)
+        return replay.review(
+            platform, data.get("log_replay", {}), group_id, revision, operation, now
+        )
 
 
-def plans(platform, operation=None, phase=None, day=None, at=None):
-    with _lock:
+def plans(platform: str, operation=None, phase=None, day=None, at=None) -> dict:
+    with state.lock:
         now = datetime.now(SHANGHAI)
         if operation:
             if day != now.date().isoformat():
@@ -280,17 +234,23 @@ def plans(platform, operation=None, phase=None, day=None, at=None):
         return tasks.overview(platform, now)
 
 
-def report(platform, source):
+def report(platform: str, source: str) -> dict:
     data = business_checks(platform)
     if data["source"] != source or not data.get("summary"):
         raise Conflict("快照来源变化，请刷新总览")
-    return {"platform": platform, "source": source, "text": events.daily_report(data, _STAGES),
-            "handover": events.shift_handover(data)}
+    return {
+        "platform": platform,
+        "source": source,
+        "text": reports.daily_report(data, _STAGES),
+        "handover": reports.shift_handover(data),
+    }
 
 
-def record_handling(platform, event_id, revision, operation, operator, detail):
+def record_handling(
+    platform: str, event_id: str, revision: int, operation: str, operator, detail
+) -> dict:
     """在锁内重读快照。恢复后按原事件编号写入历史，复发会有独立的新编号。"""
-    with _lock:
+    with state.lock:
         now = datetime.now(SHANGHAI)
         data = _evaluate(platform, now)
         if data["source"] == "mock":
@@ -298,44 +258,64 @@ def record_handling(platform, event_id, revision, operation, operator, detail):
                 if row["event_id"] != event_id:
                     continue
                 key = row["metric"]
-                current = _events[platform, "mock", key]
+                current = state.current.events[platform, "mock", key]
                 if row["state"] == "recovered":
                     target = next(h for h in current["history"] if h["event_id"] == event_id)
                 else:
                     target = current["stats"]
                 normal = data["checks"][key]["status"] == "normal"
-                return events.record_handling(target, revision, operation, operator, detail, normal, now)
+                return events.record_handling(
+                    target, revision, operation, operator, detail, normal, now
+                )
         raise Conflict("仅可登记本平台当日模拟事件，请刷新")
 
 
-def manage_alert(platform, event_id, action, context_id=None):
-    with _lock:
+def manage_alert(platform: str, event_id: str, action, context_id=None) -> dict:
+    with state.lock:
         now = datetime.now(SHANGHAI)
         data = _evaluate(platform, now)
         if data["source"] == "mock":
             for key, check in data["checks"].items():
                 if check.get("event_id") == event_id:
-                    event = _events[platform, "mock", key]
+                    event = state.current.events[platform, "mock", key]
                     if action == "retry":
-                        if (context_id != event["context_id"] or not workflow(event, now)["can_retry"]):
+                        if (
+                            context_id != event["context_id"]
+                            or not workflow(event, now)["can_retry"]
+                        ):
                             raise Conflict("无法重新申请，请刷新巡检")
                         run = _start_run(platform, key, event["evidence"])
-                        event.update(run=run, nodes=run.nodes, stage="pending", token=uuid4().hex, retried=True,
-                                     expires=now + timedelta(minutes=5))
+                        event.update(
+                            run=run,
+                            nodes=run.nodes,
+                            stage="pending",
+                            token=uuid4().hex,
+                            retried=True,
+                            expires=now + timedelta(minutes=5),
+                        )
                         event.pop("log", None)
                         return {"token": event["token"], "workflow": workflow(event, now)}
                     return events.manage(event, action, now)
         raise Conflict("模拟告警已变化，请刷新巡检")
 
 
-def review(platform, token, decision, *, include_log=False):
+def review(platform: str, token, decision, *, include_log=False) -> dict:
     """每份模拟证据只允许决定一次。拒绝不读文件，确认只复核绑定指标。"""
     if not token or decision not in ("confirm", "reject"):
         raise Conflict("无效确认")
-    with _lock:
+    with state.lock:
         now = datetime.now(SHANGHAI)
-        match = next(((key, event) for (owner, source, key), event in _events.items()
-                      if owner == platform and source == "mock" and key in GUIDES and event.get("token") == token), None)
+        match = next(
+            (
+                (key, event)
+                for (owner, source, key), event in state.current.events.items()
+                if owner == platform
+                and source == "mock"
+                and key in GUIDES
+                and event.get("token") == token
+            ),
+            None,
+        )
         if not match or now >= match[1]["expires"]:
             raise Conflict("确认已失效，请刷新巡检")
         key, event = match
@@ -345,23 +325,33 @@ def review(platform, token, decision, *, include_log=False):
     try:
         output = run.resume(decision, include_log)
     except Exception:
-        with _lock:
+        with state.lock:
             event["stage"] = "failed"
         raise
-    with _lock:
-        if _events.get((platform, "mock", key)) is not event:
+    with state.lock:
+        if state.current.events.get((platform, "mock", key)) is not event:
             raise Conflict("证据已更新，本次结果不再适用")
         event.update(stage=output["stage"], nodes=output["nodes"])
         if "evidence" in output:
             event["log"] = output["evidence"]
         plan = workflow(event, now)
-        report_id = (feedback.register(platform, event, key, now)
-                     if output["stage"] in ("matched", "conflict") else None)
+        report_id = (
+            feedback.register(platform, event, key, now)
+            if output["stage"] in ("matched", "conflict")
+            else None
+        )
     if output["stage"] == "rejected":
         return {"status": "rejected"}
     stamp, value, limit = event["evidence"]
-    result = {"status": "verified", "source": "mock", "metric": key, "checked_at": stamp.isoformat(),
-              "value": value, "limit": limit, "workflow": plan}
+    result = {
+        "status": "verified",
+        "source": "mock",
+        "metric": key,
+        "checked_at": stamp.isoformat(),
+        "value": value,
+        "limit": limit,
+        "workflow": plan,
+    }
     if report_id:
         result["report_id"] = report_id
     if "evidence" in output:
@@ -381,27 +371,41 @@ def review(platform, token, decision, *, include_log=False):
 
 
 _STAGES = {
-    "pending": "尚未授权取证。", "snapshot": "仅有业务快照，未开放现场取证。",
-    "rejected": "已拒绝取证，未读取日志。", "failed": "复核失败，需刷新巡检。",
-    "reviewing": "正在执行复核。", "verified": "仅复核了快照，未读取日志。",
-    "matched": "模拟日志与快照吻合。", "conflict": "模拟日志与快照冲突。",
-    "missing": "缺少模拟日志。", "invalid": "模拟日志无效。", "expired": "复核已过期。",
+    "pending": "尚未授权取证。",
+    "snapshot": "仅有业务快照，未开放现场取证。",
+    "rejected": "已拒绝取证，未读取日志。",
+    "failed": "复核失败，需刷新巡检。",
+    "reviewing": "正在执行复核。",
+    "verified": "仅复核了快照，未读取日志。",
+    "matched": "模拟日志与快照吻合。",
+    "conflict": "模拟日志与快照冲突。",
+    "missing": "缺少模拟日志。",
+    "invalid": "模拟日志无效。",
+    "expired": "复核已过期。",
 }
 
 
 _NODE_LABELS = {
-    "match": "匹配巡检规则", "plan": "制定复核计划", "approval": "收到审批决定",
-    "snapshot": "复核快照一致", "evidence": "读取模拟日志结果", "validate": "核验证据状态",
+    "match": "匹配巡检规则",
+    "plan": "制定复核计划",
+    "approval": "收到审批决定",
+    "snapshot": "复核快照一致",
+    "evidence": "读取模拟日志结果",
+    "validate": "核验证据状态",
 }
 
 
-def workflow(event, now):
+def workflow(event, now: datetime) -> dict:
     """只反映已执行的步骤。证据缺失时允许重新申请一次，仍需用户另行确认。"""
     stage = event["stage"]
     if stage == "pending" and now >= event["expires"]:
         stage = "expired"
     nodes = event.get("nodes", [])
-    steps = [_NODE_LABELS[node] for node in nodes if node != "finish"] if nodes else ["指标超限", "匹配巡检规则"]
+    steps = (
+        [_NODE_LABELS[node] for node in nodes if node != "finish"]
+        if nodes
+        else ["指标超限", "匹配巡检规则"]
+    )
     steps.append(_STAGES[stage])
     if stage == "matched":
         steps.append("可保存核对方法")
@@ -409,15 +413,26 @@ def workflow(event, now):
         steps.append("暂停归因")
     if "finish" in nodes:
         steps.append("本次流程结束")
-    return {"stage": stage, "steps": steps, "nodes": nodes,
-            "can_retry": stage in {"failed", "missing", "invalid", "expired"} and not event.get("retried")}
+    return {
+        "stage": stage,
+        "steps": steps,
+        "nodes": nodes,
+        "can_retry": stage in {"failed", "missing", "invalid", "expired"}
+        and not event.get("retried"),
+    }
 
 
-def answer_question(platform, context_id, question):
+def answer_question(platform: str, context_id, question) -> dict:
     """问答仅使用绑定时点的内存证据。自然语言不具有执行或授权能力。"""
-    with _lock:
-        match = next(((key, source, dict(event)) for (owner, source, key), event in _events.items()
-                      if owner == platform and key in GUIDES and event.get("context_id") == context_id), None)
+    with state.lock:
+        match = next(
+            (
+                (key, source, dict(event))
+                for (owner, source, key), event in state.current.events.items()
+                if owner == platform and key in GUIDES and event.get("context_id") == context_id
+            ),
+            None,
+        )
     if not match:
         raise Conflict("巡检上下文已变化或失效，请返回巡检查看最新指标")
     key, source, event = match
@@ -428,7 +443,10 @@ def answer_question(platform, context_id, question):
     log = event.get("log", {})
     fact = f"{title}，实际 {value} {unit}，上限 {limit} {unit}，超出 {value - limit:g} {unit}。"
     if re.search(r"执行|重启|删除|修复|确认复核|授权|查库|查询日志|SQL", question, re.I):
-        intent, reply = "boundary", "追问不会执行操作。模拟取证需要在报告内单独确认，现场操作未开放。"
+        intent, reply = (
+            "boundary",
+            "追问不会执行操作。模拟取证需要在报告内单独确认，现场操作未开放。",
+        )
     elif re.search(r"恢复|复测|解除|正常了", question):
         intent = "recovery"
         reply = f"需同平台同来源的新有效快照，且实际值不超过当期上限（本次为 {limit} {unit}）。缺测不能证明恢复。"
@@ -450,5 +468,12 @@ def answer_question(platform, context_id, question):
     else:
         intent, reply = "clarify", "可以追问告警依据、影响范围、下一步或恢复条件。"
     origin = "模拟快照" if source == "mock" else "业务快照"
-    return {"intent": intent, "workflow": plan, "stage": stage, "metric": key, "source": source, "checked_at": stamp.isoformat(),
-            "reply": f"{origin} · {stamp.isoformat()} · {_STAGES[stage]}{reply}"}
+    return {
+        "intent": intent,
+        "workflow": plan,
+        "stage": stage,
+        "metric": key,
+        "source": source,
+        "checked_at": stamp.isoformat(),
+        "reply": f"{origin} · {stamp.isoformat()} · {_STAGES[stage]}{reply}",
+    }

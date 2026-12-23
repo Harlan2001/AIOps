@@ -5,7 +5,12 @@ import { PLATFORM_OPTIONS, type PlatformId } from '@/constants/platforms'
 import type { DiagnosisResult } from '@/types/contract'
 import type { Turn } from '@/types/conversation'
 
+import { account } from './account'
+import { http } from '@/api/client'
+
 interface Thread {
+  version?: number
+  archiveId?: number
   id: string
   originId?: number
   draft?: {
@@ -46,7 +51,7 @@ export function threadTitle(thread: Thread) {
 
 export const useConversations = defineStore('conversations', () => {
   const platform = usePlatformStore()
-  // 只保存到当前标签页，不向其他平台或浏览器长期存储写入日志。
+  // 登录后使用按用户和环境隔离的历史，不合并旧版浏览器缓存。
   const spaces = ref(Object.fromEntries(PLATFORM_OPTIONS.map(({ id }) => {
     const list = restore(id)
     return [id, { list, current: blank(), temporary: false, drafts: new Map<string, Thread>() }]
@@ -118,18 +123,43 @@ export const useConversations = defineStore('conversations', () => {
       if (index > 0) list.value.splice(index, 1)
       list.value.unshift(thread)
     }
-    persist()
+    persist(thread)
   }
 
   function remove(id: string) {
     const index = list.value.findIndex(item => item.id === id)
     if (index < 0) return
-    list.value.splice(index, 1)
+    const [removed] = list.value.splice(index, 1)
     if (current.value.id === id) open()
-    persist()
+    persist(removed, true)
   }
 
-  function persist() {
+  function loadHistory() {
+    for (const id of PLATFORM_OPTIONS.map(p=>p.id)) {
+      const target = spaces.value[id]
+      target.list = []
+      target.current = blank()
+      if (!account.platforms.includes(id)) continue
+      void http.get<Thread[]>('/v1/workspace/threads', { params:{platform:id} }).then(({data})=>{
+        target.list.push(...data.filter(t=>!target.list.some(item=>item.id===t.id)))
+        if (platform.platform===id && !target.current.draft && !target.current.turns.length && history.state?.chatThread)
+          open(history.state.chatThread)
+      }).catch(()=>{target.temporary=true})
+    }
+  }
+  let queue = Promise.resolve()
+  function persist(thread:Thread, hide=false) {
+    if (account.enabled) {
+      const target = space.value
+      const id = platform.platform
+      const data = hide ? null : JSON.parse(JSON.stringify({...thread,draft:undefined}))
+      queue=queue.then(async()=>{
+        const saved=await http.post('/v1/workspace/threads',{key:thread.id,version:thread.version??0,data},{params:{platform:id}})
+        thread.version=saved.data.version
+        thread.archiveId=saved.data.archiveId
+      }).catch(()=>{ target.temporary=true })
+      return
+    }
     try {
       sessionStorage.setItem(storageKey(platform.platform), JSON.stringify(list.value.map(thread => ({ ...thread, draft:undefined }))))
       space.value.temporary = false
@@ -138,5 +168,5 @@ export const useConversations = defineStore('conversations', () => {
     }
   }
 
-  return { current, list, temporary, search, open, openRecord, openInspection, save, remove }
+  return { current, list, temporary, loadHistory, search, open, openRecord, openInspection, save, remove }
 })

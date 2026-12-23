@@ -6,6 +6,9 @@ import { PLATFORM_OPTIONS, type PlatformId } from '@/constants/platforms'
 import { useExperience } from '@/stores/experience'
 import { usePlatformStore } from '@/stores/platform'
 
+import { account } from '@/stores/account'
+import AccountSettings from './AccountSettings.vue'
+
 const emit = defineEmits<{ close: [] }>()
 const route = useRoute()
 const router = useRouter()
@@ -38,17 +41,19 @@ async function confirm() {
     <div class="platform-dialog">
       <header class="platform-dialog-head">
         <h2>{{ initial ? '选择监控平台' : '设置' }}</h2>
-        <p v-if="initial">两个平台均支持会话、监控、运维总览和知识与记忆。可随时在设置中切换。</p>
-        <template v-else>
+        <AccountSettings v-if="initial && account.enabled" />
+        <p v-if="initial && !account.enabled">两个平台均支持会话、监控、运维总览和知识与记忆。可随时在设置中切换。</p>
+        <template v-if="!initial">
           <h3><UserOutlined /> 账户信息</h3>
-          <p>暂未接入登录服务。标注署名仅保存在此浏览器，提交标注时可修改。</p>
-          <a-input v-model:value="signature" placeholder="默认标注署名（可选）" aria-label="默认标注署名" :maxlength="50" allow-clear />
+          <AccountSettings v-if="account.enabled" />
+          <p v-else>暂未接入登录服务。标注署名仅保存在此浏览器，提交标注时可修改。</p>
+          <a-input v-if="!account.enabled" v-model:value="signature" placeholder="默认标注署名（可选）" aria-label="默认标注署名" :maxlength="50" allow-clear />
           <h3>切换平台</h3>
         </template>
       </header>
       <div class="platform-grid" role="radiogroup" aria-label="监控平台">
         <button
-          v-for="item in PLATFORM_OPTIONS"
+          v-for="item in PLATFORM_OPTIONS.filter(p => !account.enabled || account.platforms.includes(p.id))"
           :key="item.id"
           type="button"
           role="radio"
@@ -69,7 +74,7 @@ async function confirm() {
         </button>
       </div>
 
-      <p v-if="!initial && pending !== platform.platform" class="switch-note">切换后将显示所选平台的会话。未发送的内容会清空，已完成的会话保留在当前标签页。</p>
+      <p v-if="!initial && pending !== platform.platform" class="switch-note">切换后将显示所选平台的会话。未发送的内容会清空，{{ account.enabled ? '已同步的会话保存在当前账号，最近列表显示 50 条。' : '已完成的会话保留在当前标签页。' }}</p>
       <footer class="platform-dialog-actions">
         <a-button v-if="!initial" @click="emit('close')">取消</a-button>
         <a-button type="primary" :disabled="!pending" @click="confirm">{{ initial ? '进入平台' : pending === platform.platform ? '保存' : '确认切换' }}</a-button>

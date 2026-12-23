@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { businessRows, type BusinessSnapshot } from './business'
+import { businessRows, tradeDetail, type BusinessSnapshot } from './business'
 
 
 const snap:BusinessSnapshot = { platform:'iquant', source:'mock', checks:{
@@ -9,6 +9,14 @@ const snap:BusinessSnapshot = { platform:'iquant', source:'mock', checks:{
   checked_at:'2026-12-19T12:59:00+08:00',
   metrics:{ volume:{value:125,average:100,limit:120},frequency:{value:20,limit:20},novel:{value:1,limit:0},failures:{value:0} },
 }}}
+it('只展示当前平台的实际明细，历史笔数不补成当日笔数',()=>{
+  const bond = { status:'missing' as const, checked_at:'2026-12-23T10:00:00+08:00', previous_count:3 }
+  const live = { ...snap, source:'snapshot' as const, bond }
+  expect(tradeDetail('iquant',live)).toMatchObject({title:'iQuant 现券成交明细',previous_count:3})
+  expect(tradeDetail('iquant',live)?.count).toBeUndefined()
+  expect(tradeDetail('dimple',live)).toBeUndefined()
+  expect(tradeDetail('iquant',{ ...snap,bond })).toBeUndefined()
+})
 it('按上限判异常，历史均值只做对比；零上限不能被当成未配置',()=>{
   const rows=businessRows('live',snap)
   expect(rows.map(r=>r.status)).toEqual(['异常','正常','异常','待定阈值'])

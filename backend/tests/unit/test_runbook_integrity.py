@@ -244,5 +244,7 @@ def test_error_records_sources_exist_in_catalog():
         today_cols = catalog[src.today]
         eff_date = ER.date_col_of(src, history=False)
         eff_keys = ER.key_cols_of(src, history=False)
-        for col in [eff_date, src.text_col, *eff_keys]:
+        if eff_date is None:
+            assert sid == "alarm" and "trade_date" in catalog["tt_trade_date"]
+        for col in [src.text_col, *eff_keys] + ([eff_date] if eff_date else []):
             assert col in today_cols, f"来源 {sid} 当日表缺列 {col}"

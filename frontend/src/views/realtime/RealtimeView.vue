@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import LiveSamples from '@/components/operations/LiveSamples.vue'
+import { account } from '@/stores/account'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { DownOutlined, FilterOutlined, UpOutlined, EditOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons-vue'
@@ -489,6 +491,7 @@ function scrollToLlm() {
         </div>
       </template>
     </PageHeader>
+    <LiveSamples v-if="account.enabled && !historyMode" />
     <MonitorMetrics :metrics="metrics" :loading="summaryLoading && !summary" @select="showToday" />
     <a-alert v-if="summaryError && summaryError !== errorMsg" class="list-alert" type="warning" show-icon
       :message="summary ? summaryError + '，仍显示上次数据' : summaryError">

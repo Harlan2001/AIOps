@@ -14,6 +14,8 @@ from typing import Literal
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from ai_ops import api_operations, api_workspace, config
+from ai_ops import inspection_responses as responses
 from ai_ops.api_models import (
     AnnotationRequest,
     BatchDiagnoseRequest,
@@ -46,6 +48,7 @@ from ai_ops.application import (
 from ai_ops.platforms import Platform
 from ai_ops.scheduler import runner as scheduler_runner
 from ai_ops.service import MAX_BATCH, DiagnosticService
+from ai_ops.store.workspace import WorkspaceError
 
 # ---------- 应用与依赖注入 ----------
 
@@ -54,7 +57,11 @@ from ai_ops.service import MAX_BATCH, DiagnosticService
 async def lifespan(app: FastAPI):
     service = DiagnosticService()
     app.state.service = service
-    # 方案 A：仅在 schedule.enabled=true 时创建并启动进程内巡检，默认 None 不启动。
+    # 调度器按各任务的独立配置注册任务。全部关闭时不启动。
+    if (config._setting("AIOPS_SCHEDULER_ENABLED") or "false").lower() not in ("true", "1", "on"):
+        app.state.scheduler = None
+        yield
+        return
     scheduler = scheduler_runner.build_scheduler(service)
     scheduler_runner.start_scheduler(scheduler)
     app.state.scheduler = scheduler
@@ -72,11 +79,14 @@ app = FastAPI(
 )
 
 
+api_workspace.install(app)
+app.include_router(api_operations.router)
+
 def get_service(request: Request) -> DiagnosticService:
     return request.app.state.service
 
 
-_ERROR_STATUS = {NotFound: 404, Conflict: 409, InvalidInput: 422, Unavailable: 503}
+_ERROR_STATUS = {WorkspaceError: 503, NotFound: 404, Conflict: 409, InvalidInput: 422, Unavailable: 503}
 
 
 def _error_response(request: Request, exc: Exception):
@@ -115,61 +125,61 @@ def healthz(request: Request, platform: Platform | None = None):
     return monitoring.health(get_service(request), platform)
 
 
-@app.get("/v1/inspections")
+@app.get("/v1/inspections", response_model=responses.BusinessChecks, response_model_exclude_unset=True)
 def business_checks(platform: Platform):
     """按平台读取盘前、盘中、盘后汇总。空时段表示尚无数据。"""
     return inspections.business_checks(platform)
 
 
-@app.get("/v1/inspections/report")
+@app.get("/v1/inspections/report", response_model=responses.DailyReport, response_model_exclude_unset=True)
 def inspection_report(platform: Platform, source: Literal["mock", "snapshot"]):
     """按平台和来源生成当日巡检与复盘文本。"""
     return inspections.report(platform, source)
 
 
-@app.post("/v1/inspections/feedback")
+@app.post("/v1/inspections/feedback", response_model=responses.Feedback, response_model_exclude_unset=True)
 def rate_inspection_report(body: InspectionFeedback):
     return inspections.rate_report(**body.model_dump())
 
 
-@app.post("/v1/inspections/unknown")
+@app.post("/v1/inspections/unknown", response_model=responses.FollowUp, response_model_exclude_unset=True)
 def review_unknown(body: InspectionUnknown):
     return inspections.review_unknown(**body.model_dump())
 
 
-@app.post("/v1/inspections/threshold")
+@app.post("/v1/inspections/threshold", response_model=responses.Threshold, response_model_exclude_unset=True)
 def preview_inspection_threshold(body: InspectionThreshold):
     return inspections.save_threshold(**body.model_dump())
 
 
-@app.get("/v1/inspections/plans")
+@app.get("/v1/inspections/plans", response_model=responses.Plans, response_model_exclude_unset=True)
 def inspection_plans(platform: Platform):
     return inspections.plans(platform)
 
 
-@app.post("/v1/inspections/plans")
+@app.post("/v1/inspections/plans", response_model=responses.Plans, response_model_exclude_unset=True)
 def update_inspection_plans(body: InspectionPlan):
     return inspections.plans(**body.model_dump())
 
 
-@app.post("/v1/inspections/handling")
+@app.post("/v1/inspections/handling", response_model=responses.Handling, response_model_exclude_unset=True)
 def record_handling(body: InspectionHandling):
     return inspections.record_handling(**body.model_dump())
 
 
-@app.post("/v1/inspections/action")
+@app.post("/v1/inspections/action", response_model=responses.Incident | responses.Retry, response_model_exclude_unset=True)
 def manage_inspection(body: InspectionAction):
     """管理当前模拟告警的提醒，不触发诊断或现场操作。"""
     return inspections.manage_alert(body.platform, body.event_id, body.action, body.context_id)
 
 
-@app.post("/v1/inspections/ask")
+@app.post("/v1/inspections/ask", response_model=responses.Answer, response_model_exclude_unset=True)
 def ask_inspection(body: InspectionQuestion):
     """仅根据本次巡检已取得的证据回答追问，不执行查询。"""
     return inspections.answer_question(body.platform, body.context_id, body.question)
 
 
-@app.post("/v1/inspections/review")
+@app.post("/v1/inspections/review", response_model=responses.Verified | responses.Rejected, response_model_exclude_unset=True)
 def review_inspection(body: InspectionReview):
     """确认或拒绝一次模拟快照复核。"""
     return inspections.review(body.platform, body.token, body.decision, include_log=body.include_log)

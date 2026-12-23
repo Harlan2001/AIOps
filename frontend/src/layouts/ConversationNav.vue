@@ -54,7 +54,7 @@ function confirmDelete() {
         <button class="thread-title" type="button" :title="threadTitle(item)"
           :aria-current="route.name === 'diagnose' && item.id === sessions.current.id ? 'page' : undefined"
           @click="open(item.id)">
-          <span>{{ threadTitle(item) }}</span>
+          <span>{{ threadTitle(item) }}{{ item.archiveId ? " · #" + item.archiveId : "" }}</span>
         </button>
         <button class="thread-delete" type="button" title="删除会话" :aria-label="'删除会话 ' + threadTitle(item)"
           @click="pendingDelete = { id: item.id, title: threadTitle(item) }">
@@ -68,10 +68,10 @@ function confirmDelete() {
       </div>
       <p v-if="!matches.length">{{ query.trim() ? '没有找到匹配的会话' : '完成诊断后，会话会显示在这里' }}</p>
     </div>
-    <p v-if="sessions.temporary" class="storage-warning" role="status">浏览器存储不可用或已满，刷新后可能丢失本次更改。</p>
+    <p v-if="sessions.temporary" class="storage-warning" role="status">会话未能完整同步，请保留当前页面，检查存储或登录状态。</p>
     <a-modal :open="!!pendingDelete" title="删除会话？" ok-text="删除" cancel-text="取消"
       :ok-button-props="{ danger: true }" centered :width="400" @ok="confirmDelete" @cancel="pendingDelete = undefined">
-      <p class="delete-description">将删除「{{ pendingDelete?.title }}」及其追问。平台诊断历史会保留。</p>
+      <p class="delete-description">将从最近会话移除「{{ pendingDelete?.title }}」及其追问。平台诊断历史会保留。</p>
     </a-modal>
   </nav>
 </template>

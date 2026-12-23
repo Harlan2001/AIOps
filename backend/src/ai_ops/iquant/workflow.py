@@ -7,9 +7,9 @@ from hashlib import sha256
 from threading import Lock
 from uuid import uuid4
 
-from ai_ops.engine.db import bind_snapshot_scope
 from ai_ops.iquant import bis_call_investigation, iquant_core, report_analysis
 from ai_ops.iquant.technical_graph import TOOLS, TechnicalRun
+from ai_ops.store.readonly import bind_snapshot_scope
 
 
 @dataclass(frozen=True)

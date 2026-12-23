@@ -5,7 +5,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute,useRouter } from 'vue-router'
 import { usePlatformStore } from '@/stores/platform'
 import { useConversations } from '@/stores/conversations'
-import { phases, phaseKeys, useBusinessChecks, type Phase } from './business'
+import { phases, phaseKeys, tradeDetail, useBusinessChecks, type Phase } from './business'
 import { ReloadOutlined } from '@ant-design/icons-vue'
 
 const props = defineProps<{ phase:Phase }>()
@@ -18,6 +18,7 @@ const rows = computed(() => all.value.filter(row=>row.phase===props.phase))
 const selected = computed(() => rows.value.find(row=>row.id===route.query.metric) ??
   rows.value.find(row=>row.status==='异常') ?? rows.value[0])
 const stamp = computed(() => data.value?.phases[props.phase]?.checked_at)
+const trades = computed(() => props.phase === 'pre' ? undefined : tradeDetail(platform.platform, data.value))
 const incident = computed(()=>selected.value.check?.incident)
 const draft = computed(()=>selected.value.check?.draft)
 const candidate = ref<number|null>(null)
@@ -79,6 +80,18 @@ function investigate() {
       <span>{{ row.name }}</span><span>{{ row.value }}</span><span>{{ row.average }}</span><span>{{ row.limit }}</span>
       <span :data-status="row.status">{{ row.status }}<small v-if="row.check?.baseline?.direction==='down'"> · 同期偏低</small><small v-if="row.check?.baseline?.direction==='up'"> · 同期偏高</small></span>
     </button>
+    <footer v-if="trades">
+      <div>
+        <strong>{{ trades.title }}</strong> · 仅供核对，不计入全平台交易量
+        <p v-if="trades.status==='available'">{{ trades.day }} · 当日表 {{ trades.count }} 笔</p>
+        <p v-else-if="trades.status==='day_mismatch'">库内交易日为 {{ trades.day }}，与今日不同</p>
+        <p v-else-if="trades.status==='review'">当日成交状态或编号待核实，暂不计数</p>
+        <p v-else>{{ trades.status==='unavailable' ? '读取失败' : '暂无当日明细' }}</p>
+        <p v-if="trades.previous_count!=null">{{ trades.previous_day }} · 历史表 {{ trades.previous_count }} 笔</p>
+        <p v-else-if="trades.previous_review">{{ trades.previous_day }} · 历史成交状态或编号待核实</p>
+        只读查询 · {{ new Date(trades.checked_at).toLocaleString('zh-CN',{ hour12:false, timeZone:'Asia/Shanghai' }) }}
+      </div>
+    </footer>
     <footer v-if="selected.check?.baseline">
       同期对比 · {{ selected.check.baseline.text }}（独立于上限判断）
     </footer>

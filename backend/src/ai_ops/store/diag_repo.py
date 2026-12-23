@@ -16,39 +16,12 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from ..config import load_config
-from ..platforms import METAL_HISTORY_SOURCES, source_platform
+from ..platforms import DIMPLE_BUSINESS_SOURCES as BUSINESS_SOURCES
+from ..platforms import METAL_HISTORY_SOURCES, QUOTA_OVER_TOKENS, source_platform
 from . import connection
 
 DEFAULT_TABLE = "aiops_diag_log"
 _WS_RE = re.compile(r"\s+")
-
-# 正常业务数据来源（行情/持仓/资金/库存/委托/成交/申报等），不是异常。
-# 口径须与 dimple.collector.BUSINESS_ENDPOINTS 保持一致；store 层不反向导入
-# collector 以避免循环依赖，故在此独立声明。这些 id 均为内部固定常量，
-# 可安全内联进 SQL（无注入风险）。
-BUSINESS_SOURCES = {
-    "dimple_trader_order", "dimple_member_order",
-    "dimple_real_time_quot", "dimple_real_time_arbi_quot",
-    "dimple_integrate_posi", "dimple_trade_purpose_posi",
-    "dimple_member_hold", "dimple_self_run_trader_hold",
-    "dimple_rfq_posi",
-    "dimple_fund_realtime", "dimple_estimate_account_remain",
-    "dimple_member_inventory", "dimple_self_run_trader_stock",
-    "dimple_estimate_storage_remain", "dimple_client_storage_flow",
-    "dimple_self_run_trader_deal", "dimple_member_transaction",
-    "dimple_rfq_match", "dimple_rfq_uncheck_match",
-    "dimple_defer_fee_rate", "dimple_member_qty_weight_limit",
-    "dimple_trader_qty_weight_limit",
-    "dimple_option_exec", "dimple_self_hedging",
-    "dimple_trader_delivery_declare",
-    "dimple_trader_delivery_declare_trade",
-    "dimple_rfq_default_declaration",
-}
-
-
-# 额度与限额 ifOver 表示"超限/成立"的取值；采集层与历史查询共用同一口径。
-QUOTA_OVER_TOKENS = {"1", "1.0", "true", "y", "yes", "是", "超限"}
-
 
 def _anomaly_cond():
     """返回"仅真实异常"的 SQL 片段：

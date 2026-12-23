@@ -67,6 +67,7 @@ http.interceptors.response.use(
   (response) => response,
   (error: AxiosError<{ detail?: unknown }>) => {
     const status = error.response?.status ?? 0
+    if (status === 401 && error.config?.headers?.['X-Workspace-User'] && !error.config?.url?.startsWith('/v1/workspace/')) location.reload()
     const message =
       formatDetail(error.response?.data?.detail) ||
       error.message ||

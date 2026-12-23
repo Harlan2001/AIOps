@@ -5,7 +5,17 @@ import PlatformSettings from '@/components/PlatformSettings.vue'
 import { usePlatformStore } from '@/stores/platform'
 import MainLayout from '@/layouts/MainLayout.vue'
 
+import { account, session } from '@/stores/account'
+import LocalLogin from '@/components/LocalLogin.vue'
+import { useConversations } from '@/stores/conversations'
 const platform = usePlatformStore()
+void session().then(() => {
+  if (account.enabled && account.name && !account.change) {
+    if (!account.platforms.includes(platform.platform)) platform.ready = false
+    platform.signature = account.name
+    useConversations().loadHistory()
+  }
+})
 const theme = {
   algorithm: antTheme.darkAlgorithm,
   token: {
@@ -48,7 +58,8 @@ const theme = {
 
 <template>
   <a-config-provider :locale="zhCN" :theme="theme">
-    <MainLayout v-if="platform.ready" />
+    <LocalLogin v-if="!account.ready || (account.enabled && (!account.name || account.change))" />
+    <MainLayout v-else-if="platform.ready" />
     <PlatformSettings v-else />
   </a-config-provider>
 </template>

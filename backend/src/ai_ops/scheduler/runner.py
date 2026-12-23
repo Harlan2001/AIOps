@@ -108,6 +108,10 @@ def build_scheduler(svc=None):
         ("iquant_preopen", preopen_checks.load_preopen_config, _add_iquant_preopen_job),
     )
     scheduler = AsyncIOScheduler()
+    from ai_ops.application import access, patrol
+    if access.enabled() and patrol.automatic():
+        scheduler.add_job(patrol.tick,trigger="interval",seconds=30,id="workspace_patrol",
+                          coalesce=True,max_instances=1,replace_existing=True)
     for name, load, register in jobs:
         try:
             cfg = load()

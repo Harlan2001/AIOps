@@ -23,21 +23,27 @@ _ENV_PREFIX = {
     "iquant_preopen": "AIOPS_IQUANT_PREOPEN_",
     "iquant_bis_db": "AIOPS_IQUANT_BIS_DB_",
     "iquant_risk_db": "AIOPS_IQUANT_RISK_DB_",
+    "iquant_bond_db": "AIOPS_IQUANT_BOND_DB_",
     "iquant_core_db": "AIOPS_IQUANT_CORE_DB_",
 }
+
+_IQUANT_READ_DB = {"enabled": "ENABLED", "user": "USER", "password": "PASSWORD",
+                   "password_dpapi_file": "PASSWORD_DPAPI_FILE", "host": "HOST",
+                   "port": "PORT", "database": "DATABASE", "environment": "ENVIRONMENT"}
 
 # 允许被环境变量覆盖的字段（值为环境变量后缀，统一大写下划线）
 _OVERRIDES = {
     "db": {"user": "USER", "password": "PASSWORD", "host": "HOST",
            "port": "PORT", "database": "DATABASE"},
     "mysql": {"user": "USER", "password": "PASSWORD", "host": "HOST",
-              "port": "PORT", "database": "DATABASE"},
+              "port": "PORT", "database": "DATABASE",
+              "password_dpapi_file": "PASSWORD_DPAPI_FILE"},
     "llm": {"enabled": "ENABLED", "base_url": "BASE_URL", "api_key": "API_KEY",
             "model": "MODEL", "timeout": "TIMEOUT",
             "allow_escalation": "ALLOW_ESCALATION"},
     "kb": {"enabled": "ENABLED", "kb_root": "ROOT", "audience": "AUDIENCE",
            "baseline": "BASELINE", "top": "TOP", "execute_kb_sql": "EXECUTE_SQL"},
-    "store": {"enabled": "ENABLED", "table": "TABLE"},
+    "store": {"enabled": "ENABLED", "table": "TABLE", "read_only": "READ_ONLY"},
     "schedule": {"enabled": "ENABLED", "cron": "CRON",
                  "interval_minutes": "INTERVAL_MINUTES",
                  "lookback_days": "LOOKBACK_DAYS", "batch_size": "BATCH_SIZE"},
@@ -77,12 +83,12 @@ _OVERRIDES = {
     "iquant_bis_db": {"enabled": "ENABLED", "user": "USER", "password": "PASSWORD",
                       "host": "HOST", "port": "PORT", "database": "DATABASE",
                       "environment": "ENVIRONMENT", "schema": "SCHEMA"},
-    "iquant_risk_db": {"enabled": "ENABLED", "user": "USER", "password": "PASSWORD",
-                       "host": "HOST", "port": "PORT", "database": "DATABASE", "environment": "ENVIRONMENT"},
+    "iquant_risk_db": _IQUANT_READ_DB,
+    "iquant_bond_db": _IQUANT_READ_DB,
     "iquant_core_db": {},
 }
 
-_BOOL = {"enabled", "execute_kb_sql", "allow_escalation", "handle_closed"}
+_BOOL = {"enabled", "read_only", "execute_kb_sql", "allow_escalation", "handle_closed"}
 _INT = {"timeout", "top", "port", "interval_minutes",
         "lookback_days", "batch_size", "page_size",
         "max_pages", "recent_keep", "max_bytes_per_run",
@@ -151,6 +157,15 @@ def _mysql_settings(cfg, required):
         raise ValueError("AIOPS_MYSQL_DATABASE 仅允许 error_kb")
     if not 1 <= cfg["port"] <= 65535:
         raise ValueError("AIOPS_MYSQL_PORT 必须在 1 至 65535 之间")
+    # 只把解密后的标准连接参数传给驱动，不传本地文件路径。
+    secret_file = cfg.pop("password_dpapi_file", None)
+    if secret_file and not cfg.get("password") and cfg.get("host") and cfg.get("user"):
+        try:
+            cfg["password"] = read_dpapi_secret(secret_file)
+        except (OSError, ValueError, TypeError):
+            if required:
+                raise ValueError("无法解锁 AIOPS_MYSQL_PASSWORD_DPAPI_FILE") from None
+            return {}
     missing = [f"AIOPS_MYSQL_{key.upper()}" for key in ("host", "user", "password")
                if not cfg.get(key, "").strip()]
     if missing:
@@ -158,6 +173,18 @@ def _mysql_settings(cfg, required):
             raise ValueError("应用库缺少配置：" + "、".join(missing))
         return {}
     return cfg
+
+
+def futures_inspection_enabled():
+    """未明确授权读取期货明细时，巡检页面不主动连接业务库。"""
+    key = "AIOPS_DIMPLE_FUTURES_ENABLED"
+    return _coerce("enabled", _setting(key) or "false", key)
+
+
+def bond_inspection_enabled():
+    """没有显式开启时，普通巡检请求不访问现券库。"""
+    key = "AIOPS_IQUANT_BOND_DB_ENABLED"
+    return _coerce("enabled", _setting(key) or "false", key)
 
 
 # 只允许已登记的成对凭据，禁止配置文件任意指定进程环境变量名。
@@ -209,7 +236,10 @@ def _load_yaml(path):
 def load_config(name, *, required=False):
     """仅加载调用者所需的配置域，避免未使用的可选服务影响纯规则诊断。"""
     prefix = _ENV_PREFIX[name]
-    cfg = {} if name == "mysql" else _load_yaml(paths.config_file(name))
+    cfg = {} if name in ("mysql", "iquant_bond_db") else _load_yaml(paths.config_file(name))
+    # 显式选择本地密文时丢弃 YAML 的旧口令，非空环境变量密码仍优先。
+    if name == "iquant_risk_db" and _setting(prefix + "PASSWORD_DPAPI_FILE"):
+        cfg.pop("password", None)
     for key, suffix in _OVERRIDES[name].items():
         env_key = prefix + suffix
         if value := _setting(env_key):
@@ -221,7 +251,7 @@ def load_config(name, *, required=False):
         path = paths.config_file(name)
         raise FileNotFoundError(
             f"缺少配置 {path}，请复制 {path.name}.example 或设置 {prefix}*")
-    if (name == "iquant_risk_db" and cfg.get("enabled") is True
+    if (name in ("iquant_risk_db", "iquant_bond_db") and cfg.get("enabled") is True
             and not cfg.get("password") and cfg.get("password_dpapi_file")):
         try:
             cfg["password"] = read_dpapi_secret(cfg["password_dpapi_file"])

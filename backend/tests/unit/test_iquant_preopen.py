@@ -484,7 +484,7 @@ def _hb_line(connections, node_status=True):
             "status": status,
         })
     body = json.dumps({"connections": conns, "status": node_status})
-    return ("2026-12-11 08:57:00 [INFO] 发送心跳: KsSocketMessage{body='"
+    return (datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " [INFO] 发送心跳: KsSocketMessage{body='"
             + body + "'}")
 
 
@@ -499,6 +499,15 @@ class FakeSshClient:
 
     def close(self):
         pass
+
+
+def test_heartbeat_requires_fresh_timestamp_and_real_boolean():
+    line = _hb_line([("test", "unused", True)])
+    old = (datetime.now() - timedelta(minutes=3)).strftime("%Y-%m-%d %H:%M:%S") + line[19:]
+    assert collect_heartbeat(FakeSshClient(old), "test")["error"]
+    assert not collect_heartbeat(FakeSshClient(old), "test", 5)["error"]
+    for invalid in (line[19:], _hb_line([]), _hb_line([("test", "unused", "false")])):
+        assert collect_heartbeat(FakeSshClient(invalid), "test")["error"]
 
 
 def test_hb_parses_connections():

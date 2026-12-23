@@ -13,6 +13,9 @@ import {
   type PreopenSnapshot,
 } from '@/api/preopen'
 import { checkRows } from './evidence'
+import PatrolBoard from '@/components/operations/PatrolBoard.vue'
+import BusinessEvidence from '@/components/operations/BusinessEvidence.vue'
+import { account } from '@/stores/account'
 import BusinessPanel from './BusinessPanel.vue'
 import { isToday, phaseKeys, type Phase } from './business'
 import { usePlatformStore } from '@/stores/platform'
@@ -48,6 +51,8 @@ const phase = computed<Phase>(() => {
 
 const loading = ref(false)
 const refreshing = ref(false)
+const evidenceVersion=ref(0)
+function afterPatrol(){evidenceVersion.value++;void load()}
 const errorMsg = ref('')
 
 const hasData = computed(() => snapshot.value?.status === 'ok')
@@ -84,6 +89,9 @@ const reason = computed(() => {
   if (pending) return pending.id + ' 缺少有效心跳证据，请核对采集状态和当前会话。'
   if (!hasData.value) return loading.value ? '正在读取最近一次快照…' : '暂无可用快照，可手动发起一次检查。'
   if (!isToday(snapshot.value?.checked_at)) return '仅供回顾，不能据此判断今日是否可以交易。'
+  if (dimensions.value.trade_channels?.channels?.some(c => c.session_status === 'degraded')) {
+    return '有可选会话未连通，请在交易通道分项核对受影响的功能。'
+  }
   return snapshot.value?.preopen_state === 'tradable' ? '本次开盘检查通过。' : sessionText.value + ' · 请核对下方分项状态。'
 })
 function chooseRow(item:string) {
@@ -109,7 +117,7 @@ async function load() {
 async function manualRefresh() {
   if (!platform.isIquant || refreshing.value || loading.value) return
   refreshing.value = true
-  try { snapshot.value = await refreshPreopen(); errorMsg.value = ''; message.info(snapshot.value.status === 'ok' ? '检查已完成' : snapshot.value.message || '尚无检查结果') }
+  try { snapshot.value = await refreshPreopen(); evidenceVersion.value++; errorMsg.value = ''; message.info(snapshot.value.status === 'ok' ? '检查已完成' : snapshot.value.message || '尚无检查结果') }
   catch (e) { message.error(e instanceof Error ? e.message : '检查失败') }
   finally { refreshing.value = false }
 }
@@ -124,6 +132,8 @@ onBeforeUnmount(() => { if (timer !== null) clearInterval(timer) })
     <PageHeader title="业务巡检">
       <template #extra><span class="muted">{{ platform.current.name }} · 每 30 秒读取快照</span></template>
     </PageHeader>
+    <BusinessEvidence v-if="account.enabled" :phase="phase" :key="evidenceVersion" />
+    <PatrolBoard v-if="account.enabled" :phase="phase" @checked="afterPatrol" />
     <BusinessPanel :phase="phase" />
     <template v-if="phase==='pre' && platform.isIquant">
     <h3>盘前技术检查 <small class="muted">{{ snapshot?.checked_at || '暂无检查时间' }}</small></h3>

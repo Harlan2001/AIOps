@@ -58,6 +58,9 @@ def text_record(data, *, detect_iquant=False, engine=None) -> dict:
         if len(_IQUANT_ERROR_HEADER.findall(rec["text"])) > 1:
             raise InvalidInput("请每次粘贴一条 iQuant ERROR 首行及其堆栈")
         rec.update(source=source, input_mode="text")
+        # 单条和批量手工日志均须经独立确认才能读取业务快照。
+        if source == "iquant_log":
+            rec["defer_business_snapshot"] = True
     return rec
 
 
@@ -101,8 +104,6 @@ def diagnose(
             raise NotFound("记录不存在：%s %s" % (source, key))
     else:
         rec = text_record(data, detect_iquant=True, engine=svc.eng)
-        if rec.get("source") == "iquant_log":
-            rec["defer_business_snapshot"] = True
 
     if not (rec.get("text") or "").strip():
         raise InvalidInput("text 为空：请提供报错文本或有效的取数主键")
@@ -127,11 +128,8 @@ def batch_diagnose(svc: DiagnosticService, *, items=None, source=None, date=""):
         for item in items:
             escalate = item.get("escalate", False)
             if escalate and not svc.escalation_allowed():
-                raise Conflict(
-                    "当前部署未启用 LLM 升级能力，条目 %s 的 escalate=true 被拒绝"
-                    % (item.get("text") or "")[:40]
-                )
-            rec = text_record(item, engine=svc.eng)
+                raise Conflict("当前部署未启用 LLM 升级能力，批量升级请求被拒绝")
+            rec = text_record(item, detect_iquant=True, engine=svc.eng)
             if rec["text"].strip():
                 recs.append(rec)
                 flags.append(escalate)

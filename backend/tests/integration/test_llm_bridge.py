@@ -39,16 +39,16 @@ class MockHandler(BaseHTTPRequestHandler):
 
 @pytest.fixture(scope="module")
 def mock_llm():
-    srv = HTTPServer(("127.0.0.1", 8799), MockHandler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    llm = LLMClient()
-    llm.enabled = True
-    llm.base_url = "http://127.0.0.1:8799/v1"
-    llm.api_key = "test"
-    llm.model = "mock"
-    assert llm.available()
-    yield llm
-    srv.shutdown()
+    # 由系统分配端口，避免并行回放争抢固定端口或误用本机已有服务。
+    with HTTPServer(("127.0.0.1", 0), MockHandler) as srv:
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield LLMClient({"enabled": True, "model": "mock", "api_key": "test",
+                             "base_url": f"http://127.0.0.1:{srv.server_port}/v1"})
+        finally:
+            srv.shutdown()
+            thread.join()
 
 
 def test_llm_bridge(mock_llm):

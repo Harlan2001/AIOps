@@ -22,6 +22,7 @@ import logging
 import re
 import socket
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
 
 from ..ssh_client import SshLogClient, SshLogError
 
@@ -66,7 +67,7 @@ def tcp_probe(host, port, timeout=2):
 
 # ---------------- 第 2 层：实时心跳采集 ----------------
 
-def collect_heartbeat(client, log_path):
+def collect_heartbeat(client, log_path, window_minutes=1):
     """远程取最近一条心跳并解析每个会话。
 
     Returns:
@@ -97,16 +98,28 @@ def collect_heartbeat(client, log_path):
         return result
 
     try:
+        # 文件最后一行可能是前置停机前的旧心跳，不能作为本次连通证据。
+        stamp = re.search(r"\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}", line[:100])
+        if not stamp:
+            return {"connections": [], "error": "心跳缺少采集时间"}
+        observed = datetime.fromisoformat(stamp[0].replace("/", "-"))
+        age = (datetime.now() - observed).total_seconds()
+        if window_minutes <= 0 or not -5 <= age <= window_minutes * 60:
+            return {"connections": [], "error": "心跳过期或时钟不一致"}
         body = json.loads(m.group(1))
+        if not body.get("connections"):
+            return {"connections": [], "error": "心跳未提供会话状态"}
         for conn in body.get("connections", []):
             info = json.loads(conn.get("info") or "{}")
+            if not isinstance(conn.get("status"), bool) or not info.get("serviceID"):
+                return {"connections": [], "error": "心跳会话编号或状态无效"}
             result["connections"].append({
                 "address": conn.get("address", ""),
                 "service_id": info.get("serviceID", ""),
-                "status": bool(conn.get("status")),
+                "status": conn["status"],
             })
-    except (ValueError, KeyError) as e:
-        result["error"] = "心跳 JSON 解析失败：%s" % e
+    except (ValueError, KeyError, TypeError, AttributeError):
+        result = {"connections": [], "error": "心跳内容或时间解析失败"}
     return result
 
 
@@ -161,7 +174,7 @@ def evaluate_channel(ch_cfg, ssh_defaults, cfg, session=None):
         host=ssh_host, port=ssh_port, username=ssh_user,
         password=ssh_pwd, key_filename=ssh_key, timeout=sftp_timeout)
     try:
-        hb = collect_heartbeat(client, log_path)
+        hb = collect_heartbeat(client, log_path, int(cfg.get("session_log_window_minutes", 1)))
     except SshLogError as e:
         hb = {"connections": [], "error": "SSH 连接失败（%s:%s）：%s" % (
             ssh_host, ssh_port, e)}

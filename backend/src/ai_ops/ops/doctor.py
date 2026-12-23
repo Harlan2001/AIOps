@@ -9,7 +9,7 @@ import sys
 
 from ai_ops import paths, rules_store
 
-_PKGS = [("yaml", "PyYAML"), ("py_opengauss", "py-opengauss")]
+_PKGS = [("yaml", "PyYAML"), ("dotenv", "python-dotenv"), ("py_opengauss", "py-opengauss")]
 
 _MODULES = ["ai_ops.cli", "ai_ops.pipeline", "ai_ops.reporting",
             "ai_ops.engine.parser", "ai_ops.engine.rule_engine",
@@ -35,8 +35,8 @@ def main():
     cfg_dir = paths.config_dir()
     assets = [
         ("config/db.yaml.example 模板", cfg_dir / "db.yaml.example"),
-        ("config/db.yaml（真实值，不入库）", paths.config_file("db")),
-        ("config/llm.yaml（未配置则离线降级）", paths.config_file("llm")),
+        ("config/db.yaml（可由环境变量提供）", paths.config_file("db")),
+        ("config/llm.yaml（可由环境变量提供）", paths.config_file("llm")),
     ]
     for label, path in assets:
         print("  %s  %s (%s)" % ("[OK]  " if path.exists() else "[缺失]", label, path))
@@ -61,11 +61,11 @@ def main():
     from ai_ops.config import load_config
     cfg = load_config("llm")
     if cfg:
-        print("  enabled=%s | model=%s | base=%s | timeout=%s"
-              % (cfg.get("enabled"), cfg.get("model"), cfg.get("base_url"),
-                 cfg.get("timeout", 30)))
+        print("  启用=%s | 有模型名=%s | 有地址=%s | 有密钥=%s"
+              % (bool(cfg.get("enabled")), bool(cfg.get("model")),
+                 bool(cfg.get("base_url")), bool(cfg.get("api_key"))))
     else:
-        print("  [未配置] config/llm.yaml 缺失：诊断将走规则/兜底快速路径（离线可跑）")
+        print("  [未配置] 未读取到模型配置，诊断将走规则或兜底路径")
 
     print("\n[5] 数据库连通（只读 SELECT 1）")
     try:
@@ -73,14 +73,15 @@ def main():
         _cols, rows = query("SELECT 1")
         print("  [OK]  GaussDB 连通，返回", rows)
     except Exception as e:
-        print("  [失败]", repr(e))
+        # 驱动异常可能含有连接串，不回显原始错误。
+        print("  [失败] GaussDB", type(e).__name__)
 
     print("\n" + "=" * 80)
     if missing:
         print("结论：存在未就绪项 %s；请先 uv sync，并按 config/*.example 放置配置/资产。"
               % missing)
         sys.exit(1)
-    print("结论：依赖与资产就绪；数据库连通失败请检查 config/db.yaml 与内网/VPN。")
+    print("结论：依赖与资产就绪。数据库连通失败请检查 AIOPS_DB_*、db.yaml 和内网/VPN。")
     print("=" * 80)
 
 

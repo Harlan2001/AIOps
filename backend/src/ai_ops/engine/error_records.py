@@ -69,7 +69,8 @@ SOURCES = {
          "market_type", "purpose_code", "alarm_type"],
         # 当日表 tc_alarm_note（977 清单 #55）：无 alarm_date，时间列为 alarm_time，
         # 主键仅 (seq_no, alarm_type)，与历史表不同，必须单独声明。
-        today_date_col="alarm_time",
+        # 空字符串明确表示没有日期列。alarm_time 只保存时分秒。
+        today_date_col="",
         today_key_cols=["seq_no", "alarm_type"]),
     "quote_alarm": Source(
         "quote_alarm", "报价风控预警",
@@ -82,7 +83,8 @@ SOURCES = {
         "tc_his_rule_alarm_note", "tc_rule_alarm_note",
         "alarm_date", "alarm_note",
         ["alarm_date", "seq_no", "member_id", "alarm_type"],
-        ["client_id", "exch_code", "member_id", "alarm_type"]),
+        ["client_id", "exch_code", "member_id", "alarm_type"],
+        today_key_cols=["seq_no", "alarm_type"]),
     "data_check": Source(
         "data_check", "数据检查",
         "tp_data_check_log", None,
@@ -100,9 +102,15 @@ SOURCES = {
 
 def date_col_of(src, history):
     """生效日期列：当日表优先用 today_date_col，无声明则回退历史表列。"""
-    if not history and src.today_date_col:
-        return src.today_date_col
+    if not history and src.today_date_col is not None:
+        return src.today_date_col or None
     return src.date_col
+
+
+def _date_expression(src, history):
+    # tt_trade_date 在交易初始化时追加。单条 SQL 同时确定业务日和数据，
+    # 未初始化时 MAX 为 NULL，不用服务器自然日给当日表补日期。
+    return date_col_of(src, history) or f"(SELECT MAX(trade_date) FROM {SCHEMA}.tt_trade_date)"
 
 
 def key_cols_of(src, history):
@@ -119,6 +127,8 @@ def _table(src, history):
 
 def _select(src, columns, history, where=None, params=None, limit=None,
             order_by=None, offset=None):
+    if date_col_of(src, history) is None:
+        columns = [*columns, _date_expression(src, history) + " AS business_day"]
     sql = "SELECT %s FROM %s" % (", ".join(columns), _table(src, history))
     if where:
         sql += " WHERE " + where
@@ -135,7 +145,7 @@ def _select(src, columns, history, where=None, params=None, limit=None,
 def _all_cols(src, history):
     dc = date_col_of(src, history)
     kc = key_cols_of(src, history)
-    return sorted(set([dc, src.text_col] + kc + src.biz_cols))
+    return sorted(set([src.text_col] + kc + src.biz_cols + ([dc] if dc else [])))
 
 
 def _validate_key(src, key, history):
@@ -165,7 +175,7 @@ def _normalize(src, d, history):
             params[short] = val
     return {
         "text": (d.get(src.text_col) or "").strip(),
-        "ldate": d.get(date_col_of(src, history)) or "",
+        "ldate": d.get(date_col_of(src, history) or "business_day") or "",
         "errcode": 0,
         "lsection": "",
         "source": src.id,
@@ -175,7 +185,7 @@ def _normalize(src, d, history):
     }
 
 
-def get_record(source, key, history=True):
+def get_record(source, key, history=True, *, date=None):
     """按主键取单条错误记录；key 为含全部主键列的 dict，无结果返回 None。
 
     主键列缺失或混入非主键列时抛 RecordKeyError（不再静默拼出 col=NULL）。
@@ -183,8 +193,20 @@ def get_record(source, key, history=True):
     src = SOURCES[source]
     key_cols = _validate_key(src, key, history)
     where = " AND ".join("%s = :%s" % (c, c) for c in key_cols)
-    rows = _select(src, _all_cols(src, history), history, where, key, limit=1)
+    params = dict(key)
+    if date is not None:
+        where += f" AND {_date_expression(src, history)} = :requested_day"
+        params["requested_day"] = date
+    rows = _select(src, _all_cols(src, history), history, where, params, limit=1)
     return _normalize(src, rows[0], history) if rows else None
+
+
+def _record_filter(src, history, only_text):
+    where = _date_expression(src, history) + " = :date"
+    if only_text:
+        # 当日表存在非 NULL 的空白说明，不能作为有文本的报错送诊。
+        where += f" AND TRIM({src.text_col}) <> ''"
+    return where
 
 
 def list_records(source, date, history=True, only_text=True, limit=None,
@@ -194,12 +216,9 @@ def list_records(source, date, history=True, only_text=True, limit=None,
     only_text 仅保留报错文本非空的记录；稳定 ORDER BY 保证分页不重不漏。
     """
     src = SOURCES[source]
-    dc = date_col_of(src, history)
     kc = key_cols_of(src, history)
-    where = "%s = :date" % dc
+    where = _record_filter(src, history, only_text)
     params = {"date": date}
-    if only_text:
-        where += " AND %s IS NOT NULL" % src.text_col
     order_by = list(kc)
     rows = _select(src, _all_cols(src, history), history, where, params,
                    limit=limit, order_by=order_by, offset=offset)
@@ -209,11 +228,8 @@ def list_records(source, date, history=True, only_text=True, limit=None,
 def count_records(source, date, history=True, only_text=True):
     """按与 list_records 相同的过滤条件统计总数（只读 COUNT）。"""
     src = SOURCES[source]
-    dc = date_col_of(src, history)
-    where = "%s = :date" % dc
+    where = _record_filter(src, history, only_text)
     params = {"date": date}
-    if only_text:
-        where += " AND %s IS NOT NULL" % src.text_col
     sql = "SELECT COUNT(*) FROM %s WHERE %s" % (_table(src, history), where)
     cols, rows = query(sql, params)
     return int(rows[0][0])

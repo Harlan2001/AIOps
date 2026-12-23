@@ -1,16 +1,16 @@
 // 在独立演示站点驱动浏览器，巡检接口转发到不启动 lifespan 的 TestClient。
 import assert from 'node:assert/strict'
-import { createRequire } from 'node:module'
+import { chromium } from 'playwright'
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import process from 'node:process'
 
-const { chromium } = createRequire(import.meta.url)('playwright')
+const python = process.platform==='win32'?'../backend/.venv/Scripts/python.exe':'../backend/.venv/bin/python'
 const { createDemoServer } = await import('./demo.js')
 const server=await createDemoServer(5195,false)
 await server.listen()
 const origin = server.resolvedUrls.local[0]
-const api = spawn(process.argv[2] || '../backend/.venv/Scripts/python.exe',
+const api = spawn(process.argv[2] || python,
   ['-u','../backend/tests/browser_inspections.py'], {stdio:['pipe','pipe','inherit'],windowsHide:true})
 const replies = createInterface({input:api.stdout})[Symbol.asyncIterator]()
 async function request(body) {
@@ -46,6 +46,7 @@ try {
     const newChat=page.getByRole('button',{name:'新建会话'})
     const home=origin+'diagnose'
     const notice=page.locator('button.notice')
+    const cards=page.getByRole('region',{name:'今日巡检'}).locator('.stages button')
     const report=page.locator('.approval .report-preview')
     for (const [metric,delta,reject] of [['board_missing','2 项',false],['volume','5 笔',true],['clearing','7 分钟',false]]) {
       await request({platform,case:metric})
@@ -134,6 +135,7 @@ try {
     assert.equal(recovered.status,'normal')
     assert.equal(recovered.recovered_id,repeated.event_id)
     await notice.waitFor({state:'detached'})
+    assert.equal(await cards.count(),3,'异常恢复后保留三个时段')
     await request({platform,case:'broken'})
     await poll()
     const error=page.getByText('业务巡检读取失败',{exact:false})

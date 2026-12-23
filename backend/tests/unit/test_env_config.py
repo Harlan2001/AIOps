@@ -44,6 +44,17 @@ def test_isolated_config_ignores_local_secrets(root, monkeypatch):
     assert load_config("mysql") == {}
 
 
+def test_read_only_store_rejects_writes_before_connect(root, monkeypatch):
+    from ai_ops.store import connection
+
+    (root / ".env").write_text("AIOPS_STORE_READ_ONLY=true\n")
+    monkeypatch.setattr(connection, "_connect", lambda _: pytest.fail("不应访问业务库"))
+    for sql in ("INSERT INTO aiops_diag_log (id) VALUES (:id)",
+                "UPDATE aiops_diag_log SET id = :id"):
+        with pytest.raises(PermissionError, match="只允许读取"):
+            connection.execute_write(sql, {"id": 1}, "aiops_diag_log")
+
+
 def test_mysql_never_inherits_gauss_or_yaml(root, monkeypatch):
     (root / "config/mysql.yaml").write_text("host: ignored\nuser: ignored\npassword: ignored")
     (root / ".env").write_text("AIOPS_DB_PASSWORD=legacy\nAIOPS_MYSQL_HOST=sample\n")
@@ -55,6 +66,87 @@ def test_mysql_never_inherits_gauss_or_yaml(root, monkeypatch):
     monkeypatch.setenv("AIOPS_MYSQL_PASSWORD", "fake")
     assert load_config("mysql", required=True) == dict(
         host="sample", port=3306, user="app", password="fake", database="error_kb")
+
+
+def test_mysql_local_secret_and_explicit_password(root, monkeypatch):
+    (root / ".env").write_text(
+        "AIOPS_MYSQL_HOST=sample\nAIOPS_MYSQL_USER=app\n"
+        "AIOPS_MYSQL_PASSWORD_DPAPI_FILE=local-file\n")
+    calls = []
+
+    def unlock(path):
+        calls.append(path)
+        return "fake"
+
+    monkeypatch.setattr("ai_ops.config.read_dpapi_secret", unlock)
+    monkeypatch.setenv("AIOPS_CONFIG_DIR", str(root / "config"))
+    assert load_config("mysql") == {}
+    monkeypatch.delenv("AIOPS_CONFIG_DIR")
+    monkeypatch.setenv("AIOPS_MYSQL_DATABASE", "other")
+    with pytest.raises(ValueError, match="error_kb"):
+        load_config("mysql")
+    monkeypatch.delenv("AIOPS_MYSQL_DATABASE")
+    assert load_config("mysql", required=True) == dict(
+        host="sample", port=3306, user="app", password="fake", database="error_kb")
+    monkeypatch.setenv("AIOPS_MYSQL_PASSWORD", "process")
+    assert load_config("mysql")["password"] == "process"
+    assert calls == ["local-file"]
+
+
+def test_mysql_bad_secret_fails_without_disclosing_path(root, monkeypatch):
+    (root / ".env").write_text(
+        "AIOPS_MYSQL_HOST=sample\nAIOPS_MYSQL_USER=app\n"
+        "AIOPS_MYSQL_PASSWORD_DPAPI_FILE=private-file\n")
+
+    def fail(path):
+        raise OSError(path)
+
+    monkeypatch.setattr("ai_ops.config.read_dpapi_secret", fail)
+    assert load_config("mysql") == {}
+    with pytest.raises(ValueError, match="AIOPS_MYSQL_PASSWORD_DPAPI_FILE") as exc:
+        load_config("mysql", required=True)
+    assert "private-file" not in str(exc.value)
+
+
+def test_risk_local_secret_unlocked_only_when_enabled(root, monkeypatch):
+    (root / "config/iquant_risk_db.yaml").write_text(
+        "enabled: false\npassword: legacy\npassword_dpapi_file: old-file\n")
+    (root / ".env").write_text("AIOPS_IQUANT_RISK_DB_PASSWORD_DPAPI_FILE=local-file\n")
+    calls = []
+
+    def unlock(path):
+        calls.append(path)
+        return "fake"
+
+    monkeypatch.setattr("ai_ops.config.read_dpapi_secret", unlock)
+    assert not load_config("iquant_risk_db").get("password")
+    monkeypatch.setenv("AIOPS_IQUANT_RISK_DB_ENABLED", "true")
+    assert load_config("iquant_risk_db")["password"] == "fake"
+    monkeypatch.setenv("AIOPS_IQUANT_RISK_DB_PASSWORD", "process")
+    assert load_config("iquant_risk_db")["password"] == "process"
+    assert calls == ["local-file"]
+
+
+def test_bond_db_is_opt_in_and_independent_of_risk(root, monkeypatch):
+    from ai_ops.config import bond_inspection_enabled
+
+    monkeypatch.setenv("AIOPS_IQUANT_RISK_DB_PASSWORD", "unrelated")
+    assert not bond_inspection_enabled() and load_config("iquant_bond_db") == {}
+    monkeypatch.setenv("AIOPS_IQUANT_BOND_DB_PASSWORD_DPAPI_FILE", "test-file")
+    monkeypatch.setenv("AIOPS_IQUANT_BOND_DB_ENABLED", "true")
+    monkeypatch.setattr("ai_ops.config.read_dpapi_secret", lambda path: "test" if path == "test-file" else "")
+    assert bond_inspection_enabled() and load_config("iquant_bond_db")["password"] == "test"
+
+
+def test_risk_bad_secret_never_reuses_yaml_password(root, monkeypatch):
+    (root / "config/iquant_risk_db.yaml").write_text("enabled: true\npassword: legacy\n")
+    monkeypatch.setenv("AIOPS_IQUANT_RISK_DB_PASSWORD_DPAPI_FILE", "missing")
+
+    def fail(path):
+        raise OSError(path)
+
+    monkeypatch.setattr("ai_ops.config.read_dpapi_secret", fail)
+    assert load_config("iquant_risk_db")["password"] == ""
 
 
 @pytest.mark.parametrize("name,key,value", [
@@ -151,3 +243,15 @@ def test_doctor_redacts_model_and_database_details(root, monkeypatch, capsys):
     assert "有密钥=True" in output
     assert "OSError" in output
     assert "private-" not in output
+
+
+@pytest.mark.parametrize("name", ["iquant_bis_db", "iquant_risk_db", "iquant_core_db"])
+def test_optional_evidence_templates_disabled(root, name):
+    template = Path(__file__).resolve().parents[3] / "config" / f"{name}.yaml.example"
+    (root / "config" / f"{name}.yaml").write_bytes(template.read_bytes())
+    cfg = load_config(name)
+    if name == "iquant_core_db":
+        assert set(cfg) == {"clear", "front"}
+    for target in cfg.values() if name == "iquant_core_db" else [cfg]:
+        assert target["enabled"] is False
+        assert not any(target[field] for field in ("environment", "host", "database", "user", "password"))

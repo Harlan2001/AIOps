@@ -46,7 +46,22 @@ export interface InspectionSummary {
     entries:{operation:'handle'|'pass'|'fail'; operator:string; detail:string; at:string}[]
   } | null; metric:string; phase:Phase; state:'active'|'unknown'|'recovered'; recovered_at?:string})[]
 }
+interface TradeCounts {
+  status:'available'|'missing'|'day_mismatch'|'unavailable'|'review'
+  checked_at:string; day?:string; count?:number
+  previous_day?:string; previous_count?:number; previous_review?:boolean
+}
+
+export function tradeDetail(platform:PlatformId, data?:BusinessSnapshot) {
+  if (!data || data.platform !== platform || data.source==='mock') return
+  const counts = platform==='dimple' ? data.futures : data.bond
+  if (!counts) return
+  return { ...counts, title:platform==='dimple' ? 'Dimple 期货成交明细' : 'iQuant 现券成交明细' }
+}
+
 export interface BusinessSnapshot {
+  futures?: TradeCounts
+  bond?: TradeCounts
   feedback?:{total:number; rated:number; verified:number; correct:number; partial:number; adopted:number; assessed:number; effective:number}
   log_replay?:{invalid:true}|{invalid?:false; unique:number; replays:number; tasks:ReplayTask[]}
   self_check?:{state:'missing'|'partial'|'ready'; rules_ok:boolean; issues:string[]; scope:string}
@@ -54,7 +69,7 @@ export interface BusinessSnapshot {
   platform: PlatformId
   source:'mock'|'snapshot'|'missing'
   checks:Record<string,Check>
-  phases: Partial<Record<Phase,{ checked_at:string; metrics:Record<string,Measurement> }>>
+  phases: Partial<Record<Phase,{ checked_at:string; origin?:'iquant_preopen'; metrics:Record<string,Measurement> }>>
 }
 
 export function isToday(stamp?:string, now = new Date()) {
@@ -65,7 +80,7 @@ export function isToday(stamp?:string, now = new Date()) {
 }
 export function businessRows(phase:Phase, data?:BusinessSnapshot) {
   const snapshot = data?.phases[phase]
-  const source = data?.source==='mock' ? '模拟快照' : data?.source==='snapshot' ? '业务快照' : '未接入'
+  const source = data?.source==='mock' ? '模拟快照' : snapshot?.origin==='iquant_preopen' ? 'iQuant 盘前检查' : snapshot ? '业务快照' : '未接入'
   return fields[phase].map(([id,name,unit,help]) => {
     const point = snapshot?.metrics[id]
     const valid = !!point && Number.isFinite(point.value)

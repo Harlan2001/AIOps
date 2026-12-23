@@ -55,7 +55,7 @@ $env:PYTHONIOENCODING = 'utf-8'
 if ($startBackend) {
     Write-Host '正在启动 FastAPI 后端...' -ForegroundColor Cyan
     # Windows 文件事件偶尔会漏报，轮询仅限后端源码，避免扫描虚拟环境。
-    $backendCommand = "`$Host.UI.RawUI.WindowTitle = 'AIOps Backend'; `$env:WATCHFILES_FORCE_POLLING = 'true'; uv run --extra api uvicorn ai_ops.api:app --host 127.0.0.1 --port 8000 --reload --reload-dir src"
+    $backendCommand = "`$Host.UI.RawUI.WindowTitle = 'AIOps Backend'; `$env:WATCHFILES_FORCE_POLLING = 'true'; uv run --extra api --extra log --extra mysql uvicorn ai_ops.api:app --host 127.0.0.1 --port 8000 --reload --reload-dir src"
     Start-Process -FilePath $powerShellExe `
         -WorkingDirectory $backendDir `
         -ArgumentList '-NoExit', '-Command', $backendCommand
