@@ -2,21 +2,24 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { usePlatformStore } from './platform'
 import { PLATFORM_OPTIONS, type PlatformId } from '@/constants/platforms'
-import type { DiagnosisResult, InvestigationWorkflowResult } from '@/types/contract'
-import type { ReportPart } from '@/views/diagnose/conversation'
+import type { DiagnosisResult } from '@/types/contract'
+import type { Turn } from '@/types/conversation'
 
-export interface Turn {
-  input: string
-  result: DiagnosisResult
-  flow?: InvestigationWorkflowResult
-  revision: number
-  replies: { question: string; reply: string; part: ReportPart }[]
-}
+import { account } from './account'
+import { http } from '@/api/client'
 
 interface Thread {
+  version?: number
+  archiveId?: number
   id: string
   originId?: number
-  draft?: { text: string; businessDate?: string }
+  draft?: {
+    text: string
+    businessDate?: string
+    policy?: 'auto' | 'rules' | 'deep'
+    supplement?: boolean
+    record?: { source:string; date:string; keyMode:'fields' | 'json'; keyText:string; fields:Record<string,string> }
+  }
   turns: Turn[]
   active: number
 }
@@ -48,10 +51,10 @@ export function threadTitle(thread: Thread) {
 
 export const useConversations = defineStore('conversations', () => {
   const platform = usePlatformStore()
-  // 只保存到当前标签页，不向其他平台或浏览器长期存储写入日志。
+  // 登录后使用按用户和环境隔离的历史，不合并旧版浏览器缓存。
   const spaces = ref(Object.fromEntries(PLATFORM_OPTIONS.map(({ id }) => {
     const list = restore(id)
-    return [id, { list, current: blank(), temporary: false }]
+    return [id, { list, current: blank(), temporary: false, drafts: new Map<string, Thread>() }]
   })))
   const space = computed(() => spaces.value[platform.platform])
   const current = computed(() => space.value.current)
@@ -66,8 +69,13 @@ export const useConversations = defineStore('conversations', () => {
     ].some(item => item?.toLowerCase().includes(term))))
   }
 
+  // 空白会话不进最近列表。离开后若从历史详情打开了其他会话，返回时仍可找回原草稿。
   function open(id?: string) {
-    space.value.current = list.value.find(thread => thread.id === id) ?? blank()
+    const previous = current.value
+    if (!previous.turns.length && previous.draft) space.value.drafts.set(previous.id, previous)
+    space.value.current = list.value.find(thread => thread.id === id)
+      ?? (id ? space.value.drafts.get(id) : undefined) ?? blank()
+    if (id) space.value.drafts.delete(id)
   }
 
   function openRecord(id: number, text: string, businessDate?: string, snapshot?: DiagnosisResult) {
@@ -86,6 +94,28 @@ export const useConversations = defineStore('conversations', () => {
     save(thread)
   }
 
+  // 同一份证据复用会话。复发时只引用本平台同指标的复核记录，不继承结论。
+  function openInspection(text:string, stamp:string, metric:string, event:string, report:string, source:'mock'|'snapshot', token?:string, contextId?:string, workflow?:import('@/types/conversation').InspectionFlow) {
+    const prior = list.value.find(item => item.turns[0]?.inspection?.event===event && item.turns[0].inspection?.contextId===contextId && item.turns[0].input===text)
+    open(prior?.id)
+    const thread = current.value
+    if (prior && thread.turns[0].inspection) {
+      Object.assign(thread.turns[0].inspection,{workflow,token})
+    }
+    if (!prior) {
+      const last = list.value.map(item=>item.turns[0]).find(turn=>
+        turn?.inspection?.metric===metric && turn.inspection.source===source && turn.inspection.outcome && turn.inspection.event!==event)
+      const reference = last ? '\n历史复核（仅供参考） · '+last.result.ldate+' · '+last.inspection?.outcome : ''
+      thread.turns.push({input:text, revision:1, replies:[], inspection:{event,metric,source,token,contextId,workflow},
+        result:{text,errcode:0,ldate:stamp,loc:'',rule_res:null,kb_card:null,answer:null,
+          source:'inspection',escalated:false,report:text+'\n'+report+reference}})
+      const older = list.value.filter(item=>item.turns[0]?.inspection && item.turns.length===1).slice(49)
+      for (const item of older) list.value.splice(list.value.indexOf(item),1)
+    }
+    thread.active = 0
+    save(thread)
+  }
+
   function save(thread: Thread) {
     if (current.value.id !== thread.id || !thread.turns.length) return
     const index = list.value.findIndex(item => item.id === thread.id)
@@ -93,25 +123,50 @@ export const useConversations = defineStore('conversations', () => {
       if (index > 0) list.value.splice(index, 1)
       list.value.unshift(thread)
     }
-    persist()
+    persist(thread)
   }
 
   function remove(id: string) {
     const index = list.value.findIndex(item => item.id === id)
     if (index < 0) return
-    list.value.splice(index, 1)
+    const [removed] = list.value.splice(index, 1)
     if (current.value.id === id) open()
-    persist()
+    persist(removed, true)
   }
 
-  function persist() {
+  function loadHistory() {
+    for (const id of PLATFORM_OPTIONS.map(p=>p.id)) {
+      const target = spaces.value[id]
+      target.list = []
+      target.current = blank()
+      if (!account.platforms.includes(id)) continue
+      void http.get<Thread[]>('/v1/workspace/threads', { params:{platform:id} }).then(({data})=>{
+        target.list.push(...data.filter(t=>!target.list.some(item=>item.id===t.id)))
+        if (platform.platform===id && !target.current.draft && !target.current.turns.length && history.state?.chatThread)
+          open(history.state.chatThread)
+      }).catch(()=>{target.temporary=true})
+    }
+  }
+  let queue = Promise.resolve()
+  function persist(thread:Thread, hide=false) {
+    if (account.enabled) {
+      const target = space.value
+      const id = platform.platform
+      const data = hide ? null : JSON.parse(JSON.stringify({...thread,draft:undefined}))
+      queue=queue.then(async()=>{
+        const saved=await http.post('/v1/workspace/threads',{key:thread.id,version:thread.version??0,data},{params:{platform:id}})
+        thread.version=saved.data.version
+        thread.archiveId=saved.data.archiveId
+      }).catch(()=>{ target.temporary=true })
+      return
+    }
     try {
-      sessionStorage.setItem(storageKey(platform.platform), JSON.stringify(list.value))
+      sessionStorage.setItem(storageKey(platform.platform), JSON.stringify(list.value.map(thread => ({ ...thread, draft:undefined }))))
       space.value.temporary = false
     } catch {
       space.value.temporary = true
     }
   }
 
-  return { current, list, temporary, search, open, openRecord, save, remove }
+  return { current, list, temporary, loadHistory, search, open, openRecord, openInspection, save, remove }
 })

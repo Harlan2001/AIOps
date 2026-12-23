@@ -44,7 +44,7 @@ def test_scoped_rules(client):
 
 
 def test_detail_and_writes_are_scoped(client, monkeypatch):
-    monkeypatch.setattr(diag_repo, "get_log", lambda _: {"source": "ftr_err"})
+    monkeypatch.setattr(diag_repo, "get_log", lambda _, **kwargs: {"source": "ftr_err"})
     monkeypatch.setattr(app.state.service, "escalation_allowed", lambda: True)
     update = Mock()
     monkeypatch.setattr(diag_repo, "update_annotation", update)

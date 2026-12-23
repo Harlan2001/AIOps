@@ -3,7 +3,11 @@ import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { CheckOutlined, UserOutlined } from '@ant-design/icons-vue'
 import { PLATFORM_OPTIONS, type PlatformId } from '@/constants/platforms'
+import { useExperience } from '@/stores/experience'
 import { usePlatformStore } from '@/stores/platform'
+
+import { account } from '@/stores/account'
+import AccountSettings from './AccountSettings.vue'
 
 const emit = defineEmits<{ close: [] }>()
 const route = useRoute()
@@ -17,6 +21,7 @@ async function confirm() {
   const id = pending.value
   if (!id) return
   const changed = !initial && id !== platform.platform
+  if (changed && useExperience().editing && !window.confirm('切换平台将丢弃未保存的资料修改，继续切换？')) return
   if (route.meta.platform && route.meta.platform !== id) {
     await router.replace({ name: 'diagnose' })
   } else if (changed && Object.keys(route.query).length) {
@@ -36,17 +41,19 @@ async function confirm() {
     <div class="platform-dialog">
       <header class="platform-dialog-head">
         <h2>{{ initial ? '选择监控平台' : '设置' }}</h2>
-        <p v-if="initial">选择要排查的系统。下次将自动进入该平台，之后可在设置中切换。</p>
-        <template v-else>
+        <AccountSettings v-if="initial && account.enabled" />
+        <p v-if="initial && !account.enabled">两个平台均支持会话、监控、运维总览和知识与记忆。可随时在设置中切换。</p>
+        <template v-if="!initial">
           <h3><UserOutlined /> 账户信息</h3>
-          <p>暂未接入登录服务。标注署名仅保存在此浏览器，提交标注时可修改。</p>
-          <a-input v-model:value="signature" placeholder="默认标注署名（可选）" aria-label="默认标注署名" :maxlength="50" allow-clear />
+          <AccountSettings v-if="account.enabled" />
+          <p v-else>暂未接入登录服务。标注署名仅保存在此浏览器，提交标注时可修改。</p>
+          <a-input v-if="!account.enabled" v-model:value="signature" placeholder="默认标注署名（可选）" aria-label="默认标注署名" :maxlength="50" allow-clear />
           <h3>切换平台</h3>
         </template>
       </header>
       <div class="platform-grid" role="radiogroup" aria-label="监控平台">
         <button
-          v-for="item in PLATFORM_OPTIONS"
+          v-for="item in PLATFORM_OPTIONS.filter(p => !account.enabled || account.platforms.includes(p.id))"
           :key="item.id"
           type="button"
           role="radio"
@@ -63,10 +70,11 @@ async function confirm() {
           </span>
           <strong>{{ item.name }}</strong>
           <small>{{ item.description }}</small>
+          <span class="capability">{{ item.id === 'iquant' ? '业务巡检 · 开盘检查' : '业务巡检 · 批量回放' }}</span>
         </button>
       </div>
 
-      <p v-if="!initial && pending !== platform.platform" class="switch-note">切换后将显示所选平台的会话。未发送的内容会清空，已完成的会话保留在当前标签页。</p>
+      <p v-if="!initial && pending !== platform.platform" class="switch-note">切换后将显示所选平台的会话。未发送的内容会清空，{{ account.enabled ? '已同步的会话保存在当前账号，最近列表显示 50 条。' : '已完成的会话保留在当前标签页。' }}</p>
       <footer class="platform-dialog-actions">
         <a-button v-if="!initial" @click="emit('close')">取消</a-button>
         <a-button type="primary" :disabled="!pending" @click="confirm">{{ initial ? '进入平台' : pending === platform.platform ? '保存' : '确认切换' }}</a-button>
@@ -88,9 +96,9 @@ async function confirm() {
 .platform-modal .ant-modal-content {
   padding: 0;
   overflow: hidden;
-  background: #09090b;
+  background: #090909;
   border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 16px;
+  border-radius: 10px;
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.6);
 }
 
@@ -130,15 +138,16 @@ async function confirm() {
   gap: 12px;
 }
 
+.capability { margin-top:14px; padding:3px 8px; color:#ccc; border:1px solid var(--border); border-radius:5px; font-size:12px; }
 .platform-card {
   display: flex;
-  min-height: 132px;
+  min-height: 112px;
   padding: 16px;
   flex-direction: column;
   align-items: flex-start;
   color: var(--text-primary);
   text-align: left;
-  background: #111114;
+  background: #111111;
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 12px;
   cursor: pointer;
@@ -146,12 +155,12 @@ async function confirm() {
 }
 
 .platform-card:hover {
-  background: #17171b;
+  background: #171717;
   border-color: rgba(255, 255, 255, 0.16);
 }
 
 .platform-card.active {
-  background: #14161b;
+  background: #161616;
   border-color: var(--brand);
   box-shadow: 0 0 0 1px var(--brand);
 }
@@ -170,14 +179,14 @@ async function confirm() {
   height: 34px;
   place-items: center;
   color: var(--text-secondary);
-  background: #1d1d22;
+  background: #1d1d1d;
   border-radius: 9px;
   font-size: 12px;
   font-weight: 650;
 }
 
 .platform-card.active .platform-avatar {
-  color: var(--blue-text);
+  color: var(--text-primary);
   background: var(--brand-soft);
 }
 
@@ -193,6 +202,7 @@ async function confirm() {
 }
 
 .platform-radio.checked {
+  color: #121212;
   background: var(--brand);
   border-color: var(--brand);
 }

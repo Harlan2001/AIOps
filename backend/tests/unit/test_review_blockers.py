@@ -45,13 +45,43 @@ def eng(monkeypatch):
 # ---------- B1：alarm 当日表列 + SOURCES 纳入 977 清单校验 ----------
 
 
-def test_b1_alarm_today_uses_alarm_time_and_two_col_key():
+def test_b1_alarm_today_uses_trading_day_and_two_col_key():
     src = ER.SOURCES["alarm"]
-    assert ER.date_col_of(src, history=False) == "alarm_time"
+    assert ER.date_col_of(src, history=False) is None
     assert ER.key_cols_of(src, history=False) == ["seq_no", "alarm_type"]
     # 历史表保持原定义
     assert ER.date_col_of(src, history=True) == "alarm_date"
     assert ER.key_cols_of(src, history=True) == ["alarm_date", "seq_no", "alarm_type"]
+
+
+def test_current_alarm_list_count_and_detail_share_trading_day(monkeypatch):
+    fake = FakeDB()
+    fake.add("COUNT(*)", ["count"], [[1]])
+    fake.add("tc_alarm_note", ["seq_no", "alarm_type", "business_day", "alarm_note"],
+             [[3, "A", "20261223", "示例"]])
+    monkeypatch.setattr(ER, "query", fake)
+    row, = ER.list_records("alarm", "20261223", history=False)
+    assert row["ldate"] == "20261223"
+    assert ER.count_records("alarm", "20261223", history=False) == 1
+    assert ER.get_record("alarm", row["key"], history=False, date="20261223") == row
+    for sql, params in fake.calls:
+        assert "MAX(trade_date) FROM dimple.tt_trade_date" in sql
+        assert "alarm_time" not in sql and "20261223" in params.values()
+    assert all("TRIM(alarm_note)" in sql for sql, _ in fake.calls[:2])
+    ER.list_records("alarm", "20261223", history=False, only_text=False)
+    assert "TRIM" not in fake.calls[-1][0]
+
+
+def test_rule_alarm_current_key_excludes_nullable_member(monkeypatch):
+    fake = FakeDB()
+    monkeypatch.setattr(ER, "query", fake)
+    key = {"seq_no": 4, "alarm_type": "A"}
+    ER.get_record("rule_alarm", key, history=False, date="20261223")
+    sql, params = fake.calls[0]
+    assert "alarm_date = :requested_day" in sql and "member_id =" not in sql
+    assert params == {**key, "requested_day": "20261223"}
+    with pytest.raises(ER.RecordKeyError):
+        ER.get_record("rule_alarm", key, history=True)
 
 
 def test_b1_all_source_tables_and_columns_exist_in_catalog():

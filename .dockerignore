@@ -31,6 +31,8 @@ logs/
 **/*.log.*
 internship-logs/
 demo_*.txt
+.deploy_backup/
+.workbuddy/
 
 # ===== Python：虚拟环境与解释器缓存 =====
 **/.venv/
@@ -48,6 +50,7 @@ wheelhouse/
 
 # ===== 测试、覆盖率与质量工具缓存 =====
 **/.pytest_cache/
+**/pytest-cache-files-*/
 **/.coverage*
 **/htmlcov/
 **/coverage.xml

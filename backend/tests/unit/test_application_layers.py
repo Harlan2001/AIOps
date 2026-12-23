@@ -4,13 +4,24 @@ from unittest.mock import Mock
 
 import pytest
 
-from ai_ops.application import Conflict, NotFound, diagnosis, history
-from ai_ops.engine import schema_check
+from ai_ops.application import Conflict, NotFound, Unavailable, diagnosis, monitoring
+from ai_ops.engine import db, schema_check
 from ai_ops.engine.rule_engine import Engine
 from ai_ops.iquant import bis_evidence, iquant_core, iquant_log_archive
 from ai_ops.iquant.preopen import store as preopen_store
 from ai_ops.iquant.probe import store as probe_store
 from ai_ops.service import MAX_BATCH
+
+
+def test_monitor_connection_timeout_is_bounded_and_sanitized(monkeypatch):
+    monkeypatch.setattr(db, "load_config", lambda *a, **kw: {})
+    monkeypatch.setattr(db, "_dsn", lambda cfg: "test-uri")
+    connect = Mock(side_effect=TimeoutError("private connection details"))
+    monkeypatch.setattr(db.py_opengauss, "open", connect)
+    with pytest.raises(Unavailable, match="DatabaseUnavailable") as error:
+        monitoring.monitor_summary("20261219", "ficc")
+    connect.assert_called_once_with("test-uri", connect_timeout=3)
+    assert "private" not in str(error.value)
 
 
 @pytest.fixture(scope="module")
@@ -74,9 +85,43 @@ def test_monitor_reads_snapshot_without_probing(monkeypatch, preopen):
     refresh = Mock(return_value={"services": [{"name": "bis"}]})
     monkeypatch.setattr(store, job, refresh)
     monkeypatch.setattr(store, "load_snapshot", lambda: None)
-    assert history.snapshot(preopen=preopen)["status"] == "no_data"
+    assert monitoring.snapshot(preopen=preopen)["status"] == "no_data"
     refresh.assert_not_called()
-    assert history.snapshot("bis", True, preopen=preopen) == {"name": "bis"}
+    assert monitoring.snapshot("bis", True, preopen=preopen) == {"name": "bis"}
     refresh.assert_called_once_with()
     with pytest.raises(NotFound):
-        history.snapshot("missing", True, preopen=preopen)
+        monitoring.snapshot("missing", True, preopen=preopen)
+
+
+def test_monitor_summary_storage_error_is_safe(monkeypatch):
+    # 存储异常不能被当作零条告警，也不能把底层连接信息带到 HTTP 响应。
+    query = Mock(side_effect=RuntimeError("private-connection"))
+    monkeypatch.setattr(monitoring.diag_repo, "monitor_summary", query)
+    with pytest.raises(Unavailable) as failure:
+        monitoring.monitor_summary("20261218", "ficc")
+    assert "private-connection" not in str(failure.value)
+    assert ".sql" not in str(failure.value)
+    query.assert_called_once_with("20261218", "ficc")
+
+
+def test_health_only_exposes_public_fields():
+    service = Mock()
+    service.check_gauss.return_value = {"ok": False, "msg": "不可达", "checked": "internal"}
+    service.eng.types = ["type"]
+    service.eng.noise_kw = ["a", "b"]
+    result = monitoring.health(service)
+    assert result["status"] == "degraded"
+    assert result["gauss"] == {"ok": False, "msg": "不可达"}
+    assert result["rules_count"] == 1 and result["noise_keywords"] == 2
+
+
+def test_manual_batch_defers_same_snapshot_as_single():
+    svc = Mock()
+    svc.diagnose_many_isolated.return_value = []
+    item = {"text": "offline", "platform": "iquant", "text_source": "iquant_log"}
+    diagnosis.diagnose(svc, **item)
+    diagnosis.batch_diagnose(svc, items=[item])
+    single = svc.diagnose_rule_only.call_args.args[0]
+    batch = svc.diagnose_many_isolated.call_args.args[0][0]
+    assert single == batch
+    assert batch["defer_business_snapshot"] is True

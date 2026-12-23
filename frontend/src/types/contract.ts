@@ -239,6 +239,9 @@ interface WorkflowPlan {
   version: string
   revision: number
   inspected_at: string
+  nodes?: string[]
+  decision?: 'inspect'|'query'|'reject'|'stop'
+  awaiting_approval?: boolean
   steps: WorkflowStep[]
 }
 
@@ -320,6 +323,7 @@ export interface RuleItem {
   id: string
   title: string
   runbook: string
+  guidance?: string[]
   keywords: string[]
   err_codes: number[]
 }

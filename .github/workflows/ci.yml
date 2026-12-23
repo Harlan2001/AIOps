@@ -25,11 +25,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # 核心环境：只装运行时依赖（py-opengauss + pyyaml），不应依赖任何 extra
+          # 核心环境：安装主依赖和开发测试组，不启用可选 extra
           - name: core-no-extras
             sync-args: ""
             coverage-args: ""
-          # 服务化环境：装 api extra（fastapi/uvicorn/pydantic/pymysql）
+          # 服务化环境：装 api extra（fastapi/uvicorn/pydantic）
           # 同时产出覆盖率，避免为质量报告重复执行整套测试。
           - name: api-extra
             sync-args: "--extra api"
@@ -80,6 +80,26 @@ jobs:
       - name: Run Ruff
         run: uv run --no-sync ruff check .
 
+      - name: Check formatting of inspection and shared modules
+        run: >-
+          uv run --no-sync ruff format --check
+          src/ai_ops/application/inspection src/ai_ops/application/inspections.py
+          src/ai_ops/inspection_responses.py src/ai_ops/iquant/logs
+          src/ai_ops/dimple/endpoints.py src/ai_ops/platforms.py
+          src/ai_ops/store/file_lock.py src/ai_ops/store/readonly.py
+          src/ai_ops/engine/db.py src/ai_ops/engine/rule_engine.py
+          src/ai_ops/application/diagnosis.py src/ai_ops/store/persist.py
+          src/ai_ops/iquant/collector.py src/ai_ops/iquant/log_collector.py
+          src/ai_ops/iquant/report_analysis.py tests/unit/test_architecture.py
+
+      - name: Check complexity of inspection and diagnosis functions
+        run: >-
+          uv run --no-sync ruff check --select C901
+          src/ai_ops/application/inspection src/ai_ops/application/inspections.py
+          src/ai_ops/engine/rule_engine.py src/ai_ops/iquant/logs
+          src/ai_ops/iquant/collector.py src/ai_ops/iquant/log_collector.py
+          src/ai_ops/iquant/report_analysis.py
+
   frontend:
     name: frontend
     runs-on: ubuntu-latest
@@ -99,6 +119,17 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Install uv for the isolated inspection client
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run inspection flow in Chromium
+        run: |
+          uv --directory ../backend sync --locked --extra api --extra log
+          npx --no-install playwright install --with-deps chromium
+          npm run test:inspections
 
       - name: Run ESLint
         run: npm run lint

@@ -198,5 +198,8 @@ def test_api_lifespan_scheduler_disabled_by_default(monkeypatch):
     with TestClient(app) as client:
         # 所有任务均未启用，调度器应为 None，服务仍正常
         assert client.app.state.scheduler is None
+        # 此处仅验证应用生命周期，真实 TCP 探测由独立的健康检查用例覆盖。
+        monkeypatch.setattr(app.state.service, "check_gauss",
+                            lambda: {"ok": False, "msg": "离线测试"})
         resp = client.get("/healthz")
         assert resp.status_code == 200

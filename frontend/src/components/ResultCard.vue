@@ -113,7 +113,7 @@ async function copyConclusion() {
           <StatusTag :label="sourceLabel" :tone="sourceTone" />
           <StatusTag v-if="isIquantLog" label="iQuant 技术日志" />
           <StatusTag v-else-if="ruleRes?.class" :status="ruleRes.class" />
-          <a-tag v-if="ruleRes?.type?.title" color="blue">{{ ruleRes.type.title }}</a-tag>
+          <a-tag v-if="ruleRes?.type?.title">{{ ruleRes.type.title }}</a-tag>
           <a-tag v-if="answer?.match_kind === 'synonym'" color="cyan">口语化语义召回</a-tag>
           <a-tag v-else-if="answer?.match_kind === 'fuzzy'" color="orange">模糊匹配·建议复核</a-tag>
         </div>
@@ -126,7 +126,7 @@ async function copyConclusion() {
           <span class="section-eyebrow">问题判断</span>
           <h2 id="diagnosis-root">{{ answer?.root || '未形成明确根因，请结合原始报错与证据人工确认' }}</h2>
           <p v-if="callAnalysis?.impact" class="verdict">{{ callAnalysis.impact }}</p>
-          <p v-if="ruleRes?.verdict" class="verdict">{{ ruleRes.verdict }}</p>
+          <p v-if="ruleRes?.verdict && ruleRes.verdict !== answer?.root" class="verdict">{{ ruleRes.verdict }}</p>
         </div>
         <div v-if="answer?.confidence !== null && answer?.confidence !== undefined" class="confidence">
           <span>{{ isIquantLog && !result.escalated ? '规则匹配置信度' : '诊断置信度' }}</span>
@@ -134,7 +134,7 @@ async function copyConclusion() {
           <a-progress
             :percent="confidencePercent"
             :show-info="false"
-            stroke-color="#4c8dff"
+            stroke-color="#86d2b3"
             trail-color="#2a2a2e"
             :stroke-width="6"
           />
@@ -260,12 +260,12 @@ async function copyConclusion() {
         </div>
         <span class="action-count">{{ evidence.length }} 步</span>
       </div>
-      <a-collapse v-if="evidence.length" ghost class="evidence-collapse">
+      <a-collapse v-if="evidence.length" ghost class="evidence-collapse" :default-active-key="evidence.map((e,i) => e.id || i)">
         <a-collapse-panel v-for="(item, index) in evidence" :key="item.id || index">
           <template #header>
             <div class="evidence-header">
               <span>{{ index + 1 }}. {{ item.title || item.id || '取证步骤' }}</span>
-              <a-tag v-if="item.primary" color="blue">主证据</a-tag>
+              <a-tag v-if="item.primary">主证据</a-tag>
               <StatusTag v-bind="evidenceStatus(item)" />
             </div>
           </template>
@@ -292,7 +292,7 @@ async function copyConclusion() {
           <a-empty v-else-if="!item.r?.message" description="本步骤没有返回数据行" />
         </a-collapse-panel>
       </a-collapse>
-      <a-empty v-else description="该结果没有取证明细" />
+      <p v-else class="panel-note">本次诊断没有返回取证明细。</p>
     </section>
 
     <a-collapse ghost class="secondary-collapse">
@@ -375,8 +375,8 @@ async function copyConclusion() {
 h2 {
   max-width: 760px;
   margin-bottom: 8px;
-  font-size: clamp(18px, 2vw, 23px);
-  font-weight: 650;
+  font-size: 16px;
+  font-weight: 550;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -398,7 +398,8 @@ h2 {
   display: block;
   margin: 4px 0 8px;
   color: var(--text-primary);
-  font-size: 26px;
+  font-size: 18px;
+  font-weight: 500;
   line-height: 1;
 }
 
@@ -407,7 +408,7 @@ h2 {
 }
 
 .report-section {
-  padding: 24px 2px;
+  padding: 18px 2px;
   border-bottom: 1px solid var(--border-soft);
 }
 

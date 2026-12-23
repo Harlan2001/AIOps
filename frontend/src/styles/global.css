@@ -1,33 +1,33 @@
 :root {
   color-scheme: dark;
-  --brand: #4c8dff;
-  --brand-hover: #6aa1ff;
-  --brand-soft: rgba(76, 141, 255, 0.14);
-  --brand-border: rgba(76, 141, 255, 0.38);
-  --page-bg: #0d0d0f;
-  --sider-bg: #111113;
-  --surface: #161618;
-  --surface-subtle: #1c1c1f;
-  --surface-2: #212125;
-  --surface-hover: #27272b;
-  --surface-selected: #2a2a2e;
-  --code-bg: #101012;
-  --text-primary: #f5f5f5;
-  --text-secondary: #b4b4bb;
-  --text-muted: #7e7e88;
+  --brand: #dedede;
+  --brand-hover: #ffffff;
+  --brand-soft: rgba(255, 255, 255, 0.14);
+  --brand-border: rgba(255, 255, 255, 0.38);
+  --page-bg: #090909;
+  --sider-bg: #121212;
+  --surface: #181818;
+  --surface-subtle: #1c1c1c;
+  --surface-2: #212121;
+  --surface-hover: #272727;
+  --surface-selected: #2c2c2c;
+  --code-bg: #101010;
+  --text-primary: #e9e9e9;
+  --text-secondary: #b4b4b4;
+  --text-muted: #999999;
   --border: rgba(255, 255, 255, 0.12);
   --border-soft: rgba(255, 255, 255, 0.07);
   --border-strong: rgba(255, 255, 255, 0.2);
-  --blue-text: #8ab4ff;
-  --blue-soft: rgba(76, 141, 255, 0.14);
-  --success: #5fd0a0;
+  --blue-text: #8bb8ef;
+  --blue-soft: rgba(255, 255, 255, 0.14);
+  --success: #86d2b3;
   --success-soft: rgba(95, 208, 160, 0.14);
   --warning: #e6b566;
   --warning-soft: rgba(230, 181, 102, 0.14);
   --danger: #ff8f8f;
   --danger-soft: rgba(255, 143, 143, 0.14);
-  --radius-sm: 8px;
-  --radius-md: 12px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
   --context-bar-height: 42px;
   --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.35);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
@@ -73,7 +73,7 @@ p {
 }
 
 :focus-visible {
-  outline: 3px solid rgba(76, 141, 255, 0.4);
+  outline: 3px solid rgba(255, 255, 255, 0.4);
   outline-offset: 2px;
 }
 
@@ -106,10 +106,9 @@ p {
 }
 
 .monitor-view {
-  --monitor-green: #50efac;
-  --text-secondary: #d7d8e0;
-  --text-muted: #b8b9c5;
-  --surface: #151619;
+  --monitor-green: #86d2b3;
+  --text-secondary: #d8d8d8;
+  --text-muted: #b9b9b9;
 }
 
 .monitor-view .page-header .monitor-refresh {
@@ -138,7 +137,7 @@ p {
 .monitor-view .ant-picker .ant-picker-input input::placeholder,
 .monitor-view .ant-select .ant-select-arrow,
 .monitor-view .ant-picker .ant-picker-suffix {
-  color: #c4c5d0;
+  color: #c5c5c5;
 }
 
 @media (max-width: 620px) {
@@ -208,7 +207,7 @@ p {
 }
 
 .ant-card .ant-card-head {
-  min-height: 56px;
+  min-height: 44px;
   border-bottom-color: var(--border-soft);
 }
 
@@ -259,7 +258,7 @@ p {
 }
 
 .ant-statistic-content {
-  font-variant-numeric: normal;
+  font-variant-numeric: tabular-nums;
 }
 
 .ant-popover .ant-popover-inner {
@@ -281,12 +280,12 @@ p {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #2c2c31;
+  background: #2c2c2c;
   border-radius: 8px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3a3a40;
+  background: #3a3a3a;
 }
 
 @media (max-width: 640px) {
@@ -310,3 +309,20 @@ p {
     transition-duration: 0.01ms !important;
   }
 }
+
+.ant-btn.ant-btn-primary:not(.ant-btn-dangerous):not(:disabled):not(.send-button) {
+  background: #f3f3f3;
+  border-color: transparent;
+  color: #161616;
+  box-shadow: none;
+}
+.ant-btn.ant-btn-primary:not(.ant-btn-dangerous):not(:disabled):not(.send-button):hover { background:#ddd; }
+.ant-table-wrapper .ant-table.ant-table-middle :is(thead, tbody) > tr > :is(td, th) { padding: 9px 12px; }
+.view-tabs { display:flex; align-items:center; flex-wrap:wrap; gap:0 20px; margin-bottom:16px; border-bottom:1px solid var(--border); }
+.view-tabs button:not(.ant-btn) { border-radius:0; cursor:pointer; padding:10px 0; border:0; border-bottom:2px solid transparent; background:none; color:var(--text-secondary); font-size:14px; }
+.view-tabs button:not(.ant-btn):is(:hover,[aria-pressed=true]) { color:var(--text-primary); border-color:var(--blue-text); }
+.view-tabs .ant-btn { margin:4px 0 6px auto; }
+.panel-note { font-size:13px; line-height:1.7; color:var(--text-secondary); margin:8px 0 0; }
+.ant-input::placeholder,.ant-picker input::placeholder { color:#929292; }
+.ant-empty .ant-empty-image { height:64px; filter:grayscale(1); }
+.ant-alert.ant-alert-warning,.ant-alert.ant-alert-info { background:#1c1c1c; border-color:#393939; }

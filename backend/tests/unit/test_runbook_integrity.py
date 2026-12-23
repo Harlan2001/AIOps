@@ -7,7 +7,7 @@
   3. steps 结构完整（sql_check 必有 expect，type 合法）；
   4. 每个 runbook 有 default；
   5. SQL 无 Oracle 残留（CLEAR./ULOG./INTERFACE. schema、TO_CHAR、FETCH FIRST）；
-  6. 每条 SQL 的表名/列名均在 docs/后续开发/error 全量表结构清单中；
+  6. 每条 SQL 的表名/列名均在 docs/后续开发/dimple 全量表结构清单中；
   7. SQL 绑定参数 :name 均有来源（extra_params / param_alias / 记录业务列 / 默认日期）。
 """
 import pathlib
@@ -244,5 +244,7 @@ def test_error_records_sources_exist_in_catalog():
         today_cols = catalog[src.today]
         eff_date = ER.date_col_of(src, history=False)
         eff_keys = ER.key_cols_of(src, history=False)
-        for col in [eff_date, src.text_col, *eff_keys]:
+        if eff_date is None:
+            assert sid == "alarm" and "trade_date" in catalog["tt_trade_date"]
+        for col in [src.text_col, *eff_keys] + ([eff_date] if eff_date else []):
             assert col in today_cols, f"来源 {sid} 当日表缺列 {col}"

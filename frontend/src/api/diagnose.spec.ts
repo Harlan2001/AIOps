@@ -23,13 +23,13 @@ describe('iQuant diagnosis requests', () => {
     expect(post).toHaveBeenCalledWith('/v1/diagnose', payload, config)
   })
 
-  it('only sends the run and step identifiers when the operator chooses a query', async () => {
+  it('binds the approval to the displayed revision', async () => {
     post.mockResolvedValue({ data: {} })
     await runInvestigationWorkflow(text)
-    await runInvestigationWorkflow(text, { runId: 'run-1', stepId: 'risk_snapshot' })
+    await runInvestigationWorkflow(text, { runId: 'run-1', stepId: 'risk_snapshot', revision: 2, action: 'query' })
 
     expect(post).toHaveBeenNthCalledWith(1, '/v1/diagnose/workflow', { text, action: 'inspect' }, undefined)
     expect(post).toHaveBeenNthCalledWith(2, '/v1/diagnose/workflow',
-      { text, action: 'query', run_id: 'run-1', step_id: 'risk_snapshot' }, undefined)
+      { text, action: 'query', run_id: 'run-1', step_id: 'risk_snapshot', revision: 2 }, undefined)
   })
 })

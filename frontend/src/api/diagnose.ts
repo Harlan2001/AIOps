@@ -22,9 +22,9 @@ export function diagnose(payload: DiagnosePayload, config?: AxiosRequestConfig) 
     .then((res) => res.data)
 }
 
-export function runInvestigationWorkflow(text: string, selection?: { runId: string; stepId: string }, config?: AxiosRequestConfig) {
+export function runInvestigationWorkflow(text: string, selection?: { runId: string; stepId: string; revision: number; action: 'query'|'reject'|'stop' }, config?: AxiosRequestConfig) {
   const body = selection
-    ? { text, action: 'query', run_id: selection.runId, step_id: selection.stepId }
+    ? { text, action: selection.action, run_id: selection.runId, step_id: selection.stepId, revision: selection.revision }
     : { text, action: 'inspect' }
   return http.post<InvestigationWorkflowResult>('/v1/diagnose/workflow', body, config).then(res => res.data)
 }

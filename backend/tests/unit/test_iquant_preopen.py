@@ -484,7 +484,7 @@ def _hb_line(connections, node_status=True):
             "status": status,
         })
     body = json.dumps({"connections": conns, "status": node_status})
-    return ("2026-12-11 08:57:00 [INFO] 发送心跳: KsSocketMessage{body='"
+    return (datetime.now().strftime("%Y-%m-%d %H:%M:%S") + " [INFO] 发送心跳: KsSocketMessage{body='"
             + body + "'}")
 
 
@@ -499,6 +499,15 @@ class FakeSshClient:
 
     def close(self):
         pass
+
+
+def test_heartbeat_requires_fresh_timestamp_and_real_boolean():
+    line = _hb_line([("test", "unused", True)])
+    old = (datetime.now() - timedelta(minutes=3)).strftime("%Y-%m-%d %H:%M:%S") + line[19:]
+    assert collect_heartbeat(FakeSshClient(old), "test")["error"]
+    assert not collect_heartbeat(FakeSshClient(old), "test", 5)["error"]
+    for invalid in (line[19:], _hb_line([]), _hb_line([("test", "unused", "false")])):
+        assert collect_heartbeat(FakeSshClient(invalid), "test")["error"]
 
 
 def test_hb_parses_connections():
@@ -660,10 +669,13 @@ def test_eval_heartbeat_error(monkeypatch):
     assert r["state"] == CH_FAIL and r["session_status"] == SESS_UNAVAILABLE
 
 
-def test_eval_no_log_path_fail():
+def test_eval_no_log_path_fail(monkeypatch):
+    # 固定前置 TCP 检查成功，避免真实探测失败掩盖本用例要验证的缺路径分支。
+    _patch_tcp_ok(monkeypatch)
     r = evaluate_channel(make_ch_cfg(log_path=""), make_ssh_defaults(),
                          make_full_cfg(), "trading")
     assert r["state"] == CH_FAIL
+    assert "log_path" in r["reason"]
 
 
 # ---------------- 维度三：run_channel_check ----------------

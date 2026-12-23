@@ -5,7 +5,9 @@ import { BarChartOutlined, TableOutlined } from '@ant-design/icons-vue'
 
 export interface ChartDatum {
   label: string
-  value: number
+  value: number | null
+  prior?: number
+  priorLabel?: string
 }
 
 const emit = defineEmits<{ select: [index: number] }>()
@@ -26,7 +28,8 @@ const props = withDefaults(defineProps<{
 })
 
 const el = ref<HTMLDivElement | null>(null)
-const showTable = ref(false)
+const showTable = ref(history.state?.tableTitle === props.title)
+watch(showTable, visible => history.replaceState({ ...history.state, tableTitle:visible ? props.title : null }, ''))
 let chart: echarts.ECharts | null = null
 let observer: ResizeObserver | null = null
 const isEmpty = computed(() => props.rows.length === 0)
@@ -90,11 +93,12 @@ onBeforeUnmount(() => {
     <div v-if="!isEmpty && showTable" class="chart-table-wrap">
       <table class="chart-table">
         <caption>{{ title }} · 数据表</caption>
-        <thead><tr><th scope="col">项目</th><th scope="col">{{ seriesName }}</th></tr></thead>
+        <thead><tr><th scope="col">项目</th><th scope="col">{{ seriesName }}</th><th v-if="rows[0]?.priorLabel" scope="col">前期日期 / 数量</th></tr></thead>
         <tbody>
           <tr v-for="(row, index) in rows" :key="index">
             <td><button type="button" @click="emit('select', index)">{{ row.label }}</button></td>
-            <td>{{ row.value.toLocaleString('zh-CN') }}</td>
+            <td>{{ row.value?.toLocaleString('zh-CN') ?? '—' }}</td>
+            <td v-if="row.priorLabel">{{ row.priorLabel }} / {{ row.prior?.toLocaleString('zh-CN') ?? '—' }}</td>
           </tr>
         </tbody>
       </table>

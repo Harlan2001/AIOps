@@ -8,7 +8,7 @@ from datetime import date
 from yaml import YAMLError
 
 from ai_ops.config import load_config
-from ai_ops.engine.db import (
+from ai_ops.store.readonly import (
     query_readonly_snapshot,
     readonly_sql_preview,
     snapshot_failure,

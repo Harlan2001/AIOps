@@ -1,6 +1,6 @@
 import type { DiagnosisResult, InvestigationWorkflowResult } from '@/types/contract'
+import type { ReportPart } from '@/types/conversation'
 
-export type ReportPart = 'path' | 'steps' | 'impact' | 'orders' | 'recovery'
 export function followUp(question: string, result: DiagnosisResult, flow?: InvestigationWorkflowResult) {
   const analysis = flow?.analysis ?? result.rule_res?.analysis
   const impact = analysis?.impact.map(i => i.text).join(' ') ?? ''

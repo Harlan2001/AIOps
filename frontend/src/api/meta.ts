@@ -6,8 +6,8 @@ import type {
   RulesResponse,
 } from '@/types/contract'
 
-export function getHealth(): Promise<HealthStatus> {
-  return http.get<HealthStatus>('/healthz').then((res) => res.data)
+export function getHealth(platform: PlatformId): Promise<HealthStatus> {
+  return http.get<HealthStatus>('/healthz', { params: { platform } }).then((res) => res.data)
 }
 
 export function getRecords(

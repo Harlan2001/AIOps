@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """规则引擎（运行时零模型）：正则解析 -> 类型匹配 -> 参数化只读 SQL 诊断树 -> 结构化结论。"""
+
 import re
 import warnings
 from collections import defaultdict
@@ -8,13 +9,8 @@ from ai_ops import rules_store
 from ai_ops.engine import parser as P
 from ai_ops.engine.db import query
 from ai_ops.engine.semantic import SemanticMatcher
-from ai_ops.iquant import (
-    bis_call_analysis,
-    bis_evidence,
-    iquant_core,
-    iquant_log,
-    log_matching,
-)
+from ai_ops.iquant import iquant_log, log_matching
+from ai_ops.iquant.logs import diagnosis as log_diagnosis
 from ai_ops.platforms import source_platform
 
 _BIND_RE = re.compile(r"(?<!:):([A-Za-z_]\w*)")
@@ -31,17 +27,18 @@ class Engine:
             "dimple": [t for t in self.types if not t["id"].startswith("iquant_")],
             "iquant": [t for t in self.types if t["id"].startswith("iquant_")],
         }
-        self._scoped_semantic = {key: SemanticMatcher(types)
-                                 for key, types in self.business_types.items()}
+        self._scoped_semantic = {
+            key: SemanticMatcher(types) for key, types in self.business_types.items()
+        }
         self._warmup()
 
     def _warmup(self):
         """加载期 fail-fast（阶段 3·②）：预热全部 runbook 并用 977 表清单校验每条 SQL；
         清单缺失时降级 warning（wheel 交付不含 docs/），校验失败时启动即拦截。"""
         from ai_ops.engine import schema_check as SC
+
         if not SC.catalog_available():
-            warnings.warn(
-                "表结构清单缺失，跳过规则加载期 fail-fast 校验，运行时降级仍显式可见。")
+            warnings.warn("表结构清单缺失，跳过规则加载期 fail-fast 校验，运行时降级仍显式可见。")
             return
         errors = []
         for t in (*self.types, *self.iquant_log_types):
@@ -51,8 +48,9 @@ class Engine:
             rb = self._load_runbook(rb_name)  # 预热进 _runbooks 缓存
             errors.extend(SC.validate_runbook(rb_name, rb))
         if errors:
-            lines = ["规则加载期校验失败（%d 处 SQL 引用与 977 表清单不一致，拒绝启动）："
-                     % len(errors)]
+            lines = [
+                "规则加载期校验失败（%d 处 SQL 引用与 977 表清单不一致，拒绝启动）：" % len(errors)
+            ]
             lines += ["  - %s" % e["msg"] for e in errors[:50]]
             if len(errors) > 50:
                 lines.append("  ... 其余 %d 处省略" % (len(errors) - 50))
@@ -83,6 +81,16 @@ class Engine:
         if name not in self._runbooks:
             self._runbooks[name] = rules_store.load_runbook(name)
         return self._runbooks[name]
+
+    def runbook_guidance(self, name):
+        """公开手册中的检查标题或通用建议，不执行取证，不返回 SQL 与条件分支。"""
+        book = self._load_runbook(name)
+        titles = [step["title"] for step in book.get("steps", []) if step.get("title")]
+        return titles or [
+            item
+            for item in book.get("default", {}).get("action", [])
+            if isinstance(item, str) and item.strip()
+        ]
 
     def match_type(self, text, errcode, *, types=None):
         """关键词命中为必要条件（错误码在不同业务场景会被复用，不能单独决定类型）；
@@ -127,8 +135,7 @@ class Engine:
 
     def _build_params(self, raw, ldate, type_cfg, rb, base=None):
         # 基础：错误记录自带的业务字段（member/client/contract/trader...）
-        params = {k: v for k, v in (base or {}).items()
-                  if v not in (None, "")}
+        params = {k: v for k, v in (base or {}).items() if v not in (None, "")}
         # 报错文本里显式写出的 [字段=>值] 覆盖（param_alias 归一化）
         alias = type_cfg.get("param_alias", {})
         for cn, val in P.extract_params(raw).items():
@@ -178,18 +185,6 @@ class Engine:
             return ""
         return tpl.format_map(defaultdict(lambda: "（缺失）", params))
 
-    @staticmethod
-    def _log_evidence(rb, params, header=None):
-        rows = iquant_log.event_fields(header)
-        rows.extend([cfg["evidence_label"], params[name]]
-                    for name, cfg in (rb.get("extra_params") or {}).items()
-                    if cfg.get("evidence_label") and params.get(name))
-        if not rows:
-            return []
-        return [{"id": "log_extract", "title": "原始日志中的证据", "kind": "log",
-                 "primary": True,
-                 "r": {"status": "ok", "cols": ["字段", "日志内容"], "rows": rows}}]
-
     def match_record(self, record) -> dict:
         """只解析传入记录并匹配本地规则。无归档、SQL、快照或模型访问。
 
@@ -199,8 +194,12 @@ class Engine:
         if rule := res.get("type"):
             steps = self._load_runbook(rule["runbook"])["steps"]
             res["planned_steps"] = [
-                {"id": step["id"], "title": step.get("title"), "kind": step["type"],
-                 "missing": self._sql_parameters(step["sql"], res["params"])[1]}
+                {
+                    "id": step["id"],
+                    "title": step.get("title"),
+                    "kind": step["type"],
+                    "missing": self._sql_parameters(step["sql"], res["params"])[1],
+                }
                 for step in steps
             ]
         return res
@@ -214,8 +213,11 @@ class Engine:
         from_iquant_log = source == "iquant_log" or source.startswith("iquant_log_")
         res = {
             "class": "other" if from_iquant_log else self._classify(text, errcode),
-            "text": text, "errcode": errcode,
-            "ldate": ldate, "lsection": lsection, "loc": P.parse_lsection(lsection),
+            "text": text,
+            "errcode": errcode,
+            "ldate": ldate,
+            "lsection": lsection,
+            "loc": P.parse_lsection(lsection),
         }
 
         if res["class"] == "noise":
@@ -227,14 +229,19 @@ class Engine:
         log = None
         if from_iquant_log:
             log = log_matching.match_event(
-                text, record.get("log_event"), errcode, self.iquant_log_types,
-                self.match_type, recover_logs=recover_logs,
+                text,
+                record.get("log_event"),
+                errcode,
+                self.iquant_log_types,
+                self.match_type,
+                recover_logs=recover_logs,
             )
             tcfg = log.rule
             meta = {"match_kind": "keyword" if tcfg else None, "semantic_score": None}
             if tcfg is None:
-                tcfg = next((t for t in self.iquant_log_types
-                             if t["id"] == "iquant_log_unclassified"), None)
+                tcfg = next(
+                    (t for t in self.iquant_log_types if t["id"] == "iquant_log_unclassified"), None
+                )
         else:
             # 业务报错保留同义词及模糊匹配；技术日志按同一事件的原始证据匹配。
             tcfg, _, meta = self.match_with_meta(text, errcode, platform=source_platform(source))
@@ -252,8 +259,17 @@ class Engine:
         params_text = log.event_text if log else text
         params = self._build_params(params_text, ldate, tcfg, rb, base=record.get("params"))
         if log:
-            params.setdefault("exception", iquant_log.exception_name(log.event_text) or "未记录异常类")
-        res.update({"type": tcfg, "runbook": rb["id"], "params": params, "evidence": log.archive_evidence if log else []})
+            params.setdefault(
+                "exception", iquant_log.exception_name(log.event_text) or "未记录异常类"
+            )
+        res.update(
+            {
+                "type": tcfg,
+                "runbook": rb["id"],
+                "params": params,
+                "evidence": log.archive_evidence if log else [],
+            }
+        )
 
         return res, log
 
@@ -264,8 +280,13 @@ class Engine:
         missing_params = []
         for step in steps:
             r = self._run_sql(step["sql"], params)
-            ev = {"id": step["id"], "title": step.get("title"), "kind": step["type"],
-                  "primary": bool(step.get("primary")), "r": r}
+            ev = {
+                "id": step["id"],
+                "title": step.get("title"),
+                "kind": step["type"],
+                "primary": bool(step.get("primary")),
+                "r": r,
+            }
             res["evidence"].append(ev)
             if step["type"] == "sql_check":
                 if r["status"] == "ok":
@@ -273,18 +294,19 @@ class Engine:
                     want = step.get("expect", {}).get("exists", True)
                     if exists != want:
                         of = step.get("on_fail", {})
-                        failures.append({
-                            "primary": bool(step.get("primary")),
-                            "title": step.get("title"),
-                            "root": self._fmt(of.get("root", ""), params),
-                            "action": [self._fmt(a, params) for a in of.get("action", [])],
-                        })
+                        failures.append(
+                            {
+                                "primary": bool(step.get("primary")),
+                                "title": step.get("title"),
+                                "root": self._fmt(of.get("root", ""), params),
+                                "action": [self._fmt(a, params) for a in of.get("action", [])],
+                            }
+                        )
                 elif r["status"] == "error":
                     sql_errors.append({"step": step.get("id"), "error": r.get("error", "")})
                 elif r["status"] == "missing_params":
                     # B4：缺参不再静默跳过，显式写入结构化结果，API/报告/调用方可感知
-                    missing_params.append(
-                        {"step": step.get("id"), "missing": r.get("missing", [])})
+                    missing_params.append({"step": step.get("id"), "missing": r.get("missing", [])})
         if sql_errors:
             res["sql_errors"] = sql_errors
         if missing_params:
@@ -296,8 +318,7 @@ class Engine:
         # 有 primary 标记时以 primary 为准；无 primary 的 runbook 退化为任一 sql_check
         watch = primary_evs if primary_evs else check_evs
         primary_ok = any(ev["r"]["status"] == "ok" for ev in watch)
-        evidence_complete = bool(check_evs) and all(
-            ev["r"]["status"] == "ok" for ev in check_evs)
+        evidence_complete = bool(check_evs) and all(ev["r"]["status"] == "ok" for ev in check_evs)
         return failures, primary_ok, evidence_complete
 
     def diagnose(self, record, *, check_bis_snapshot=True):
@@ -320,21 +341,19 @@ class Engine:
             res["primary_evidence_ok"] = True
             res["evidence_complete"] = True
             if log:
-                header, headers = log.header, log.headers
-                evidence_header = header if tcfg.get("service") else None
-                res["evidence"].extend(self._log_evidence(rb, params, evidence_header))
-                related = iquant_log.related_evidence(tcfg["id"], header, headers)
-                res["evidence"].extend(related)
-                if not defer_snapshot:
-                    res["evidence"].extend(bis_evidence.check(
-                        tcfg["id"], related, environment=header.groupdict().get("env") if header else None,
-                    ))
-                for item in related:
-                    item.pop("query_keys", None)
+                log_diagnosis.append_evidence(res, rb, log, defer_snapshot=defer_snapshot)
         else:
             res["primary_evidence_ok"] = primary_ok
             res["evidence_complete"] = evidence_complete
 
+        self._apply_verdict(res, rb, failures)
+        if log:
+            log_diagnosis.apply_finding(res, record, rb, log, self._fmt)
+        return res
+
+    def _apply_verdict(self, res: dict, rb: dict, failures: list) -> None:
+        """主证据失败优先，其余失败保留在次要结论中。"""
+        params = res["params"]
         primary = [f for f in failures if f["primary"]]
         if primary:
             chosen = primary[0]
@@ -355,45 +374,3 @@ class Engine:
             res["action"] = chosen["action"]
             res["secondary"] = secondary
         res["verdict"] = "诊断完成"
-        if log:
-            header = log.header
-            case = iquant_log.technical_case(rb, header, log.event_text)
-            result = iquant_log.finding(tcfg, rb, params, log.event_text, header, res["evidence"], case=case)
-            res["finding"] = result
-            if tcfg["id"] == bis_call_analysis.BIS_MISSING_PARAMETER_RULE and not result.get("queries"):
-                res["action"] = result["pending"] + result["recovery"]
-            if (tcfg["id"] == bis_call_analysis.BIS_MISSING_PARAMETER_RULE
-                    and params.get("missing_field") == "instId"):
-                fields = {item["label"]: item["value"] for item in result["fields"]}
-                origin = "本次采集的 BIS ERROR" if record.get("log_event") else "本次提交的 BIS ERROR"
-                analysis = bis_call_analysis.analyze(header, fields.get("归档来源", origin), log.diagnostic_text)
-                if analysis:
-                    res["call_analysis"] = analysis
-            if "call_analysis" not in res and iquant_core.supports(tcfg["id"], header):
-                res["core_investigation"] = True
-            for key in ("pending", "recovery"):
-                result[key] = [self._fmt(item, params) for item in result[key]]
-            if result["pending"]:
-                res["evidence_complete"] = False
-            if result["status"] == "partial":
-                res["primary_evidence_ok"] = False
-                res["evidence_complete"] = False
-            elif observed_root := (rb.get("finding") or {}).get("root_observed"):
-                res["root"] = self._fmt(observed_root, params)
-            if case:
-                res["root"] = case["summary"]
-                if params.get("rdi_file_path"):
-                    res["root"] += f" 日志文件路径：{params['rdi_file_path']}。"
-                if str(params.get("returned_rows", "")).isdecimal():
-                    res["root"] += f" 日志记录实际返回 {params['returned_rows']} 条。"
-                res["action"] = [case["check"], *result["pending"], case["verify"]]
-                if tcfg["id"] == "iquant_log_bis_trader_relation_multiple_rows":
-                    values = {f["label"]: f["value"] for f in result["fields"]}
-                    if values.get("operatorId") == values.get("traderId") == "（空）":
-                        res["root"] = "交易员双键为空，两个业务筛选条件均未生效。" + (
-                            f"实际返回 {params['returned_rows']} 条。" if params.get("returned_rows") else "")
-                        res["action"] = [*result["pending"], case["verify"]]
-            if record.get("input_mode") == "text":
-                from ai_ops.iquant.report_analysis import explain
-                res["analysis"] = explain(res)
-        return res

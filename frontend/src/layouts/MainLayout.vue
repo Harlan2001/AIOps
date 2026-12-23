@@ -2,31 +2,38 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  DashboardOutlined,
   MenuOutlined,
-  MonitorOutlined,
   ReloadOutlined,
-  SafetyCertificateOutlined,
   SettingOutlined,
-  TableOutlined,
+  ArrowLeftOutlined,
 } from '@ant-design/icons-vue'
 
-import ConversationNav from '@/components/ConversationNav.vue'
+import ConversationNav from './ConversationNav.vue'
 import { useConversations } from '@/stores/conversations'
 import PlatformSettings from '@/components/PlatformSettings.vue'
-import PlatformBrand from '@/components/PlatformBrand.vue'
+import PlatformBrand from './PlatformBrand.vue'
 import { useHealthStore } from '@/stores/health'
 import { usePlatformStore } from '@/stores/platform'
 
+const demo = import.meta.env.DEV && import.meta.env.MODE === 'demo'
 const route = useRoute()
 const router = useRouter()
 const health = useHealthStore()
 const sessions = useConversations()
 const platform = usePlatformStore()
 
-const selectedKeys = computed(() => [String(route.name ?? '')])
 const pageTitle = computed(() => String(route.meta.title ?? '工作台'))
-const contextPath = computed(() => `AIOPS > ${platform.current.name.toUpperCase()} > ${pageTitle.value}`)
+const contextPath = computed(() => `${platform.current.name} / ${pageTitle.value}`)
+const returnLabel = ref('')
+watch(() => [route.fullPath, platform.platform, sessions.current.id], () => {
+  const { originPlatform, originThread, originLabel, back } = history.state ?? {}
+  const valid = originPlatform === platform.platform && (!originThread || originThread === sessions.current.id)
+  returnLabel.value = valid && back ? originLabel : ''
+}, { immediate: true })
+function backToSource() {
+  if (returnLabel.value) router.back()
+  else void router.replace({ name: 'realtime', query: { view: 'history' } })
+}
 const settingsOpen = ref(false)
 const mobileOpen = ref(false)
 
@@ -40,27 +47,8 @@ const badgeText = computed(() => {
   if (health.loading && !health.data) return '检查服务状态'
   if (health.error) return '健康检查失败'
   if (!health.data) return '状态未知'
-  return health.isDegraded ? '服务降级' : '服务正常'
+  return health.isDegraded ? '诊断库不可达' : '诊断库可达'
 })
-
-const menuItems = computed(() => {
-  const items = [
-    { key: 'realtime', icon: MonitorOutlined, label: '实时监控' },
-  ]
-  if (platform.current.features.includes('batch')) {
-    items.push({ key: 'batch', icon: TableOutlined, label: '批量回放' })
-  }
-  if (platform.current.features.includes('preopen')) {
-    items.push({ key: 'preopen', icon: SafetyCertificateOutlined, label: '开盘检查' })
-  }
-  items.push({ key: 'dashboard', icon: DashboardOutlined, label: '运维总览' })
-  return items
-})
-
-function onMenuClick({ key }: { key: string }) {
-  mobileOpen.value = false
-  if (route.name !== key) void router.push({ name: key })
-}
 
 function formatHealthTime(value?: string) {
   if (!value) return '—'
@@ -77,8 +65,9 @@ onMounted(() => {
 })
 
 watch(
-  () => route.name,
-  () => {
+  [() => route.name, () => platform.platform],
+  ([, current], [, previous]) => {
+    if (current !== previous) health.data = null
     mobileOpen.value = false
     void health.refresh()
   },
@@ -98,19 +87,7 @@ onBeforeUnmount(() => {
         <PlatformBrand />
       </div>
 
-      <ConversationNav :key="platform.platform" @close="mobileOpen = false">
-        <a-menu
-          mode="inline"
-          :selected-keys="selectedKeys"
-          class="app-menu"
-          @click="onMenuClick"
-        >
-          <a-menu-item v-for="item in menuItems" :key="item.key">
-            <component :is="item.icon" />
-            <span>{{ item.label }}</span>
-          </a-menu-item>
-        </a-menu>
-      </ConversationNav>
+      <ConversationNav :key="platform.platform" @close="mobileOpen = false" />
 
       <div class="sider-footer">
         <button type="button" class="settings-button" title="设置" aria-label="设置" @click="settingsOpen = true">
@@ -120,7 +97,7 @@ onBeforeUnmount(() => {
           <template #title>服务健康详情</template>
           <template #content>
             <dl class="health-details">
-              <div><dt>GaussDB</dt><dd>{{ health.data?.gauss.msg || health.error || '暂无信息' }}</dd></div>
+              <div><dt>诊断库端口</dt><dd>{{ health.data?.gauss.msg || health.error || '暂无信息' }}</dd></div>
               <div><dt>规则数量</dt><dd>{{ health.data?.rules_count ?? '—' }}</dd></div>
               <div><dt>噪音关键词</dt><dd>{{ health.data?.noise_keywords ?? '—' }}</dd></div>
               <div><dt>服务时间</dt><dd>{{ formatHealthTime(health.data?.time) }}</dd></div>
@@ -151,8 +128,11 @@ onBeforeUnmount(() => {
       </header>
 
       <nav class="workspace-context" aria-label="当前功能位置">
-        <span class="context-dot" aria-hidden="true" />
+        <button v-if="returnLabel || route.name === 'batch'" class="return" @click="backToSource">
+          <ArrowLeftOutlined /> 返回{{ returnLabel || '诊断历史' }}
+        </button>
         <span class="context-path">{{ contextPath }}</span>
+        <span v-if="demo" class="demo-note">演示环境 · 模拟数据</span>
       </nav>
 
       <a-content class="app-content">
@@ -177,14 +157,7 @@ onBeforeUnmount(() => {
     <div class="mobile-brand">
       <PlatformBrand />
     </div>
-    <ConversationNav :key="platform.platform" @close="mobileOpen = false">
-      <a-menu mode="inline" :selected-keys="selectedKeys" class="app-menu" @click="onMenuClick">
-        <a-menu-item v-for="item in menuItems" :key="item.key">
-          <component :is="item.icon" />
-          <span>{{ item.label }}</span>
-        </a-menu-item>
-      </a-menu>
-    </ConversationNav>
+    <ConversationNav :key="platform.platform" @close="mobileOpen = false" />
     <div class="mobile-footer">
       <button type="button" class="settings-button" title="设置" aria-label="设置" @click="mobileOpen = false; settingsOpen = true">
         <SettingOutlined />
@@ -193,7 +166,7 @@ onBeforeUnmount(() => {
         <template #title>服务健康详情</template>
         <template #content>
           <dl class="health-details">
-            <div><dt>GaussDB</dt><dd>{{ health.data?.gauss.msg || health.error || '暂无信息' }}</dd></div>
+            <div><dt>诊断库端口</dt><dd>{{ health.data?.gauss.msg || health.error || '暂无信息' }}</dd></div>
             <div><dt>规则数量</dt><dd>{{ health.data?.rules_count ?? '—' }}</dd></div>
             <div><dt>噪音关键词</dt><dd>{{ health.data?.noise_keywords ?? '—' }}</dd></div>
             <div><dt>服务时间</dt><dd>{{ formatHealthTime(health.data?.time) }}</dd></div>
@@ -212,13 +185,14 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.demo-note { margin-left:auto; font-size:12px; color:var(--warning); white-space:nowrap; }
 .skip-link {
   position: fixed;
   top: 8px;
   left: 8px;
   z-index: 2000;
   padding: 10px 16px;
-  color: #fff;
+  color: #111;
   background: var(--brand-hover);
   border-radius: 8px;
   transform: translateY(-160%);
@@ -237,7 +211,7 @@ onBeforeUnmount(() => {
 }
 
 .desktop-sider {
-  --sidebar-width: clamp(240px, 20vw, 400px);
+  --sidebar-width: 224px;
   display: flex;
   flex-direction: column;
   flex: 0 0 var(--sidebar-width);
@@ -256,62 +230,6 @@ onBeforeUnmount(() => {
 
 .brand-shell {
   padding: 14px 12px 8px;
-}
-
-.app-menu {
-  padding-top: 0;
-  background: transparent !important;
-  border-inline-end: 0 !important;
-}
-
-.app-menu :deep(.ant-menu-item) {
-  width: 100%;
-  height: 42px;
-  margin: 4px 0;
-  padding-inline: 12px !important;
-  color: var(--text-secondary);
-  border-radius: 9px;
-  line-height: 42px;
-}
-
-.app-menu :deep(.ant-menu-title-content) {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.app-menu :deep(.ant-menu-title-content .anticon + span) {
-  margin-inline-start: 0;
-}
-
-.app-menu :deep(.ant-menu-item .anticon) {
-  width: 14px;
-  margin: 0;
-  color: var(--text-muted);
-  transition: color 160ms ease;
-}
-
-.app-menu :deep(.ant-menu-item:hover) {
-  color: var(--text-primary) !important;
-  background: var(--surface-hover) !important;
-}
-
-.app-menu :deep(.ant-menu-item:hover .anticon) {
-  color: var(--text-secondary);
-}
-
-.app-menu :deep(.ant-menu-item-selected) {
-  color: var(--text-primary) !important;
-  background: var(--surface-selected) !important;
-  font-weight: 600;
-}
-
-.app-menu :deep(.ant-menu-item-selected .anticon) {
-  color: var(--brand);
-}
-
-.app-menu :deep(.ant-menu-item-selected::after) {
-  display: none;
 }
 
 .settings-button {
@@ -426,29 +344,22 @@ onBeforeUnmount(() => {
   z-index: 18;
   display: flex;
   height: var(--context-bar-height);
-  padding: 0 28px;
+  padding: 0 24px;
   gap: 9px;
   align-items: center;
-  background: rgba(13, 13, 15, 0.86);
+  background: rgba(9, 9, 9, 0.86);
   border-bottom: 1px solid var(--border-soft);
   backdrop-filter: blur(12px);
 }
 
-.context-dot {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  background: var(--brand);
-  border-radius: 50%;
-  box-shadow: 0 0 0 3px var(--brand-soft);
-}
+.return { flex:none; display:flex; gap:6px; align-items:center; padding:0 12px 0 0; border:0; border-right:1px solid var(--border); color:var(--text-primary); background:none; cursor:pointer; font-size:13px; }
 
 .context-path {
   overflow: hidden;
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 14px;
-  font-weight: 550;
+  font-size: 12px;
+  font-weight: 500;
   letter-spacing: 0.02em;
   line-height: 1;
   text-overflow: ellipsis;
@@ -457,7 +368,7 @@ onBeforeUnmount(() => {
 
 .app-content {
   min-width: 0;
-  padding: 28px;
+  padding: 20px 24px;
 }
 
 .page-enter-active,
@@ -475,16 +386,14 @@ onBeforeUnmount(() => {
 }
 
 @media (max-height: 670px) {
-  .app-menu :deep(.ant-menu-item) { height: 36px; line-height: 36px; margin-block: 0; }
 }
 
 @media (max-height: 500px) {
   .brand-shell, .mobile-brand { display: none; }
-  .app-menu :deep(.ant-menu-item) { height: 30px; line-height: 30px; }
   .sider-footer, .mobile-nav-drawer .mobile-footer { padding-block: 2px; }
 }
 
-@media (max-width: 992px) {
+@media (max-width: 1023px) {
   .desktop-sider {
     display: none !important;
   }

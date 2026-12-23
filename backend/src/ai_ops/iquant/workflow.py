@@ -7,8 +7,9 @@ from hashlib import sha256
 from threading import Lock
 from uuid import uuid4
 
-from ai_ops.engine.db import bind_snapshot_scope
 from ai_ops.iquant import bis_call_investigation, iquant_core, report_analysis
+from ai_ops.iquant.technical_graph import TOOLS, TechnicalRun
+from ai_ops.store.readonly import bind_snapshot_scope
 
 
 @dataclass(frozen=True)
@@ -144,7 +145,7 @@ def run(text, diagnostic, *, execute=False, step_id=None):
     """Route by the server's diagnosis. The input never contains a SQL statement or a data source."""
     rule_id = (diagnostic.get("type") or {}).get("id", "")
     if case := diagnostic.get("call_analysis"):
-        actions = {None: "all", "risk_snapshot": "risk", "institution_snapshot": "institution"}
+        actions = TOOLS["bis"]
         if execute and step_id not in actions:
             raise WorkflowUnavailable("此流程没有该查询步骤。")
         evidence = bis_call_investigation.run(case, database_action=actions[step_id] if execute else None)
@@ -153,7 +154,7 @@ def run(text, diagnostic, *, execute=False, step_id=None):
         kind = "bis"
     elif diagnostic.get("core_investigation"):
         plan = _PLANS.get(rule_id.removeprefix("iquant_log_"), _GENERIC)
-        if execute and (not plan.query or step_id not in (None, "business_snapshot")):
+        if execute and (not plan.query or step_id not in TOOLS["core"]):
             raise WorkflowUnavailable("此流程使用日志和调用证据，没有业务库查询步骤。")
         evidence = iquant_core.run(text, diagnostic, query_database=execute)
         if not evidence:
@@ -186,7 +187,7 @@ def _fingerprint(text):
 
 def _scope_of(step):
     snapshot = step.get("snapshot") or {}
-    return snapshot.get("target"), snapshot.get("query")
+    return snapshot.get("target"), snapshot.get("query"), snapshot.get("sql")
 
 
 def _previous_results(old, fresh, selected):
@@ -214,55 +215,95 @@ def _previous_results(old, fresh, selected):
             current["institution"] = prior["institution"]
 
 
+@dataclass
+class _Entry:
+    created: datetime
+    fingerprint: str
+    report: dict
+    graph: TechnicalRun
+    busy: bool = False
+
+
+def _entry(created, fingerprint, report):
+    graph = TechnicalRun(report)
+    report["awaiting_approval"] = graph.pending
+    report["can_query"] = graph.pending
+    return _Entry(created, fingerprint, report, graph)
+
+
 def inspect_case(text, diagnostic):
     result = run(text, diagnostic)
     result["analysis"] = report_analysis.explain(diagnostic, result)
     now = _clock()
-    result.update(run_id=uuid4().hex, version="1", revision=1, inspected_at=now.isoformat())
+    result.update(run_id=uuid4().hex, version="1", revision=1, inspected_at=now.isoformat(),
+                  nodes=["plan"], decision="inspect")
+    entry = _entry(now, _fingerprint(text), result)
     with _LOCK:
-        while len(_RUNS) >= _RUN_LIMIT:
-            _RUNS.popitem(last=False)
-        _RUNS[result["run_id"]] = (now, _fingerprint(text), result, None)
+        if len(_RUNS) >= _RUN_LIMIT:
+            victim = next((key for key, item in _RUNS.items() if not item.busy), None)
+            if victim is None:
+                raise WorkflowChanged("所有排障任务均在执行，请稍后重试。")
+            del _RUNS[victim]
+        _RUNS[result["run_id"]] = entry
     return result
 
 
-def query_step(text, diagnostic, run_id, step_id):
+def query_step(text, diagnostic, run_id, step_id, *, revision=1, action="query"):
+    """锁内领取报告版本，锁外运行单步。拒绝/停止不解析日志、不访问数据源。"""
     with _LOCK:
         entry = _RUNS.get(run_id)
-        if (not entry or (_clock() - entry[0]).total_seconds() > _RUN_AGE_SECONDS
-                or entry[1] != _fingerprint(text)):
-            raise WorkflowChanged("本次取证记录已过期或与报错不匹配，请重新关联证据。")
-        previous = entry[2]
-        selected = next((item for item in previous["steps"] if item["id"] == step_id and item.get("can_query")), None)
-        if not selected or entry[3] is not None:
-            raise WorkflowChanged("此查询步骤不可执行或正在执行，请核对本次取证记录。")
-        claim = object()
-        _RUNS[run_id] = (*entry[:3], claim)
-    try:
-        fresh = run(text, diagnostic)
+        if (not entry or entry.busy or entry.report["revision"] != revision
+                or (_clock() - entry.created).total_seconds() > _RUN_AGE_SECONDS
+                or entry.fingerprint != _fingerprint(text) or step_id not in entry.graph.tools
+                or action not in ("query", "reject", "stop")):
+            raise WorkflowChanged("步骤不可执行、报告已变化或已过期，请重新关联证据。")
+        entry.busy = True
+    previous = entry.report
+    selected = next(item for item in previous["steps"] if item["id"] == step_id)
+    result = dict(previous)
+    plan = started = diagnosis = None
+
+    def recheck():
+        nonlocal plan, diagnosis
+        diagnosis = diagnostic() if callable(diagnostic) else diagnostic
+        fresh = run(text, diagnosis)
         plan = next((item for item in fresh["steps"] if item["id"] == step_id and item.get("can_query")), None)
-        if fresh["key"] != previous["key"] or not plan or _scope_of(plan) != _scope_of(selected):
-            raise WorkflowChanged("业务键或目标数据源已变化，请重新关联证据后查看新的查询范围。")
+        if (fresh["key"] != previous["key"] or fresh["kind"] != previous["kind"] or not plan
+                or _scope_of(plan) != _scope_of(selected)):
+            raise WorkflowChanged("业务键或目标数据源已变化，请重新关联证据。")
+
+    def execute():
+        nonlocal started, result
         started = _clock()
         with bind_snapshot_scope(plan["snapshot"]):
-            result = run(text, diagnostic, execute=True, step_id=step_id)
+            result = run(text, diagnosis, execute=True, step_id=step_id)
+
+    def verify():
         step = next((item for item in result["steps"] if item["id"] == step_id), None)
-        if not step:
+        if not step or result["key"] != previous["key"]:
             raise WorkflowChanged("本次查询条件已变化，请重新关联证据。")
-        snapshot = step.get("snapshot") or {}
         attempts = selected.get("attempts", [])
         step["attempts"] = [*attempts[-4:], {"number": attempts[-1]["number"] + 1 if attempts else 1,
-                                           "at": started.isoformat(), "state": step["state"],
-                                           "detail": step["detail"], "snapshot": snapshot}]
+                            "at": started.isoformat(), "state": step["state"],
+                            "detail": step["detail"], "snapshot": step.get("snapshot") or {}}]
         _previous_results(previous, result, step_id)
-        result["analysis"] = report_analysis.explain(diagnostic, result)
-        result.update(run_id=run_id, version=previous["version"], revision=previous["revision"] + 1,
-                      inspected_at=previous["inspected_at"])
-        with _LOCK:
-            _RUNS[run_id] = (entry[0], entry[1], result, None)
-            _RUNS.move_to_end(run_id)
+        result["analysis"] = report_analysis.explain(diagnosis, result)
+
+    try:
+        nodes = entry.graph.resume(action, step_id, {"recheck": recheck, "execute": execute, "verify": verify})
+        result.update(run_id=run_id, version=previous["version"], revision=revision + 1,
+                      inspected_at=previous["inspected_at"], nodes=nodes, decision=action)
+        if action == "stop":
+            result.update(can_query=False, awaiting_approval=False,
+                          steps=[{**step, "can_query": False} for step in result["steps"]])
+        else:
+            updated = _entry(entry.created, entry.fingerprint, result)
+            with _LOCK:
+                _RUNS[run_id] = updated
+                _RUNS.move_to_end(run_id)
         return result
     finally:
+        # 失败时无法证明外部操作没有发生，废弃旧授权，禁止自动重放。
         with _LOCK:
-            if _RUNS.get(run_id, (None, None, None, None))[3] is claim:
-                _RUNS[run_id] = entry
+            if _RUNS.get(run_id) is entry:
+                del _RUNS[run_id]
