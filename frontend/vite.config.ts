@@ -50,11 +50,15 @@ export default defineConfig({
     chunkSizeWarningLimit: 900,
     rollupOptions: {
       output: {
-        // 第三方依赖拆分为独立 chunk，利于浏览器缓存与按需加载
-        manualChunks: {
-          vue: ['vue', 'vue-router', 'pinia'],
-          antd: ['ant-design-vue', '@ant-design/icons-vue'],
-          echarts: ['echarts'],
+        // 第三方依赖拆分为独立 chunk，利于浏览器缓存与按需加载。
+        // Vite 8 底层是 Rolldown，只接受 codeSplitting.groups（按模块路径正则匹配），
+        // 不再支持 rollup 的 manualChunks 对象写法。
+        codeSplitting: {
+          groups: [
+            { name: 'vue', test: /node_modules[\\/](vue|vue-router|pinia|@vue)[\\/]/ },
+            { name: 'antd', test: /node_modules[\\/](ant-design-vue|@ant-design)[\\/]/ },
+            { name: 'echarts', test: /node_modules[\\/](echarts|zrender)[\\/]/ },
+          ],
         },
       },
     },
