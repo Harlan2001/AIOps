@@ -2,7 +2,8 @@
 from yaml import YAMLError
 
 from ai_ops.config import load_config
-from ai_ops.engine.db import (
+from ai_ops.iquant import bis_call_analysis, bis_parameter_evidence
+from ai_ops.store.readonly import (
     query_readonly_snapshot,
     snapshot_failure,
     snapshot_query_plan,
@@ -10,7 +11,6 @@ from ai_ops.engine.db import (
     snapshot_table,
     snapshot_target,
 )
-from ai_ops.iquant import bis_call_analysis, bis_parameter_evidence
 
 _RISK_SQL = """
 SELECT result_id, order_id, trade_id, trade_part

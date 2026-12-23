@@ -19,7 +19,7 @@ from datetime import datetime
 from socket import create_connection
 
 from ai_ops import pipeline
-from ai_ops.config import load_config
+from ai_ops.config import diagnostic_db, load_config
 from ai_ops.engine import error_records as ER
 from ai_ops.engine import parser as P
 from ai_ops.engine.rule_engine import Engine
@@ -239,28 +239,34 @@ class DiagnosticService:
 
     # GaussDB 探测缓存（N4）：避免每次 /healthz 都阻塞 1.5s
     _GAUSS_TTL = 30.0
-    _GAUSS_CACHE = {"ts": -1.0, "data": None}
+    _GAUSS_CACHE = {}
 
     @staticmethod
-    def check_gauss(timeout=1.5, force=False):
-        """GaussDB TCP 预检（host/port），返回 {ok, msg, checked}。
+    def check_gauss(timeout=1.5, force=False, *, platform=None):
+        """检查所选诊断库端口，仅代表网络可达性，不检查权限或采集新鲜度。"""
+        try:
+            dedicated = diagnostic_db(platform) if platform else None
+            cfg = dedicated or load_config("db")
+            host = str(cfg.get("host") or "").strip()
+            port = int(cfg.get("port") or 0)
+        except (TypeError, ValueError, OverflowError):
+            host, port = "", 0
+        checked = datetime.now().strftime("%H:%M:%S")
+        if not host or not 1 <= port <= 65535:
+            return {"ok": False, "msg": "GaussDB 连接未配置或无效", "checked": checked}
 
-        结果按 _GAUSS_TTL 秒缓存；force=True 可强制重探。
-        """
+        # 按平台和目标隔离短时缓存，切换平台时不复用另一个库的探测结果。
         now = time.monotonic()
-        if not force and DiagnosticService._GAUSS_CACHE["data"] is not None \
-                and now - DiagnosticService._GAUSS_CACHE["ts"] < DiagnosticService._GAUSS_TTL:
-            return DiagnosticService._GAUSS_CACHE["data"]
-        cfg = load_config("db")
-        host, port = cfg.get("host"), int(cfg.get("port") or 0)
+        cached = DiagnosticService._GAUSS_CACHE.get(platform)
+        if (not force and cached and cached[0] == (host, port)
+                and now - cached[1] < DiagnosticService._GAUSS_TTL):
+            return cached[2]
+        label = "独立配置" if dedicated else "原有配置"
         try:
             with create_connection((host, port), timeout=timeout):
-                ok = True
-                msg = "%s:%s 可达（库 %s）" % (host, port, cfg.get("database"))
-        except OSError as e:
-            ok = False
-            msg = "%s:%s 不可达（%s）" % (host, port, type(e).__name__)
-        data = {"ok": ok, "msg": msg, "checked": datetime.now().strftime("%H:%M:%S")}
-        DiagnosticService._GAUSS_CACHE["ts"] = now
-        DiagnosticService._GAUSS_CACHE["data"] = data
+                ok, msg = True, f"{label}，端口可达"
+        except OSError as exc:
+            ok, msg = False, f"{label}，端口不可达（{type(exc).__name__}）"
+        data = {"ok": ok, "msg": msg, "checked": checked}
+        DiagnosticService._GAUSS_CACHE[platform] = ((host, port), now, data)
         return data

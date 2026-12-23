@@ -7,7 +7,10 @@ const platform = usePlatformStore()
 
 <template>
   <div class="brand-trigger" :class="{ 'is-compact': compact }" :title="platform.current.name">
-    <img class="brand-mark" src="/brand-mark.svg" alt="" />
+    <svg class="brand-mark" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+      <rect x="1" y="1" width="30" height="30" rx="7" stroke="#555" fill="#252525" />
+      <path d="M5 17h5l4-9 4 16 4-10 2 3h3" stroke="#eee" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
     <span class="brand-copy">
       <strong class="brand-name">AIOps.{{ platform.current.name }}</strong>
       <small v-if="!compact">{{ platform.current.description }}</small>
@@ -40,7 +43,6 @@ const platform = usePlatformStore()
   height: 31px;
   flex: none;
   border-radius: 9px;
-  box-shadow: 0 4px 12px rgba(76, 141, 255, 0.22);
 }
 
 .brand-copy {
@@ -63,7 +65,7 @@ const platform = usePlatformStore()
   font-size: 12px;
   line-height: 1.3;
   transition: color 160ms ease;
-  white-space: nowrap;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
 }
 
 </style>

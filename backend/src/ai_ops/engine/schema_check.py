@@ -17,7 +17,7 @@ from ai_ops import paths, rules_store
 # 切勿在此无条件拼接路径——REPO_ROOT 为 None 时 `None / "docs"` 会在 import 期
 # 直接 TypeError，导致 Engine() 无法构造（降级守卫根本来不及执行）。
 CATALOG = (
-    paths.REPO_ROOT / "docs" / "后续开发" / "error" / "GaussDB_dimple_全量表结构与字段含义清单.md"
+    paths.REPO_ROOT / "docs" / "后续开发" / "dimple" / "GaussDB_dimple_全量表结构与字段含义清单.md"
     if paths.REPO_ROOT else None
 )
 

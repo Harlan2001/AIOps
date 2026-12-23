@@ -1,0 +1,21 @@
+# 只读取证模板。按授权填写环境和目标，默认关闭。不要提交实际配置。
+clear:
+  enabled: false
+  environment: ""
+  host: ""
+  port: 5432
+  database: ""
+  user: ""
+  password: ""
+  schema: ""
+  log_file: ""
+front:
+  enabled: false
+  environment: ""
+  host: ""
+  port: 5432
+  database: ""
+  user: ""
+  password: ""
+  schema: ""
+  log_file: ""

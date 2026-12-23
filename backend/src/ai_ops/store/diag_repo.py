@@ -16,39 +16,12 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from ..config import load_config
-from ..platforms import METAL_HISTORY_SOURCES
+from ..platforms import DIMPLE_BUSINESS_SOURCES as BUSINESS_SOURCES
+from ..platforms import METAL_HISTORY_SOURCES, QUOTA_OVER_TOKENS, source_platform
 from . import connection
 
 DEFAULT_TABLE = "aiops_diag_log"
 _WS_RE = re.compile(r"\s+")
-
-# 正常业务数据来源（行情/持仓/资金/库存/委托/成交/申报等），不是异常。
-# 口径须与 dimple.collector.BUSINESS_ENDPOINTS 保持一致；store 层不反向导入
-# collector 以避免循环依赖，故在此独立声明。这些 id 均为内部固定常量，
-# 可安全内联进 SQL（无注入风险）。
-BUSINESS_SOURCES = {
-    "dimple_trader_order", "dimple_member_order",
-    "dimple_real_time_quot", "dimple_real_time_arbi_quot",
-    "dimple_integrate_posi", "dimple_trade_purpose_posi",
-    "dimple_member_hold", "dimple_self_run_trader_hold",
-    "dimple_rfq_posi",
-    "dimple_fund_realtime", "dimple_estimate_account_remain",
-    "dimple_member_inventory", "dimple_self_run_trader_stock",
-    "dimple_estimate_storage_remain", "dimple_client_storage_flow",
-    "dimple_self_run_trader_deal", "dimple_member_transaction",
-    "dimple_rfq_match", "dimple_rfq_uncheck_match",
-    "dimple_defer_fee_rate", "dimple_member_qty_weight_limit",
-    "dimple_trader_qty_weight_limit",
-    "dimple_option_exec", "dimple_self_hedging",
-    "dimple_trader_delivery_declare",
-    "dimple_trader_delivery_declare_trade",
-    "dimple_rfq_default_declaration",
-}
-
-
-# 额度与限额 ifOver 表示"超限/成立"的取值；采集层与历史查询共用同一口径。
-QUOTA_OVER_TOKENS = {"1", "1.0", "true", "y", "yes", "是", "超限"}
-
 
 def _anomaly_cond():
     """返回"仅真实异常"的 SQL 片段：
@@ -88,7 +61,7 @@ def monitor_summary(business_date, line, table=None):
     _, rows = connection.execute_select(
         f"SELECT {_CATEGORY}, diag_status, COUNT(*) FROM {table or load_table()} "
         f"WHERE {' AND '.join(where)} GROUP BY {_CATEGORY}, diag_status",
-        {"day": business_date})
+        {"day": business_date}, platform=_LINE_PLATFORM[line])
     summary = dict(total=0, biz=0, technical=0, failed=0)
     for category, status, count in rows:
         summary["total"] += int(count)
@@ -108,6 +81,15 @@ LINE_ALL = "all"
 LINE_METAL = "metal"
 LINE_FICC = "ficc"
 VALID_LINES = (LINE_ALL, LINE_METAL, LINE_FICC)
+_LINE_PLATFORM = {LINE_FICC: "iquant", LINE_METAL: "dimple"}
+_PLATFORM_LINE = {platform: line for line, platform in _LINE_PLATFORM.items()}
+
+
+def _id_filter(platform):
+    """独立库也可能保留历史混合数据，读详情和标注时同时限定来源。"""
+    if platform is None:
+        return "id = :log_id"
+    return "id = :log_id AND " + line_filter_cond(_PLATFORM_LINE[platform])
 
 
 def line_filter_cond(line):
@@ -226,7 +208,8 @@ def _insert_sql(table):
 def save_log(entry, table=None):
     """普通插入（指纹冲突时由库唯一约束报错）。"""
     table = table or load_table()
-    return connection.execute_write(_insert_sql(table), entry, table)
+    return connection.execute_write(
+        _insert_sql(table), entry, table, platform=source_platform(entry.get("source")))
 
 
 def upsert_log(entry, table=None):
@@ -245,7 +228,8 @@ def upsert_log(entry, table=None):
         ", annot_status = NULL, correct_answer = NULL, "
         "annotator = NULL, annotated_at = NULL")
     sql = _insert_sql(table) + " ON DUPLICATE KEY UPDATE " + set_clause
-    return connection.execute_write(sql, entry, table)
+    return connection.execute_write(
+        sql, entry, table, platform=source_platform(entry.get("source")))
 
 
 # ============================================================================
@@ -280,6 +264,7 @@ def list_logs(table=None, source=None, diag_class=None, diag_type=None,
     历史页开关默认均为 False，可查看全部落库记录。
     """
     table = table or load_table()
+    platform = _LINE_PLATFORM.get(line) or ("dimple" if dimple_only else source_platform(source))
     where, params = [], {}
     if dimple_only:
         where.append("SUBSTR(source, 1, 7) = 'dimple_'")
@@ -319,7 +304,7 @@ def list_logs(table=None, source=None, diag_class=None, diag_type=None,
 
     where_sql = (" WHERE " + " AND ".join(where)) if where else ""
     _, total_rows = connection.execute_select(
-        "SELECT COUNT(*) AS cnt FROM %s%s" % (table, where_sql), params)
+        "SELECT COUNT(*) AS cnt FROM %s%s" % (table, where_sql), params, platform=platform)
     total = int(total_rows[0][0])
 
     qparams = dict(params)
@@ -333,34 +318,34 @@ def list_logs(table=None, source=None, diag_class=None, diag_type=None,
         "ORDER BY business_date DESC NULLS LAST, created_at DESC, id DESC "
         "LIMIT :limit OFFSET :offset"
         % (cols_sql, table, where_sql))
-    cols, rows = connection.execute_select(list_sql, qparams)
+    cols, rows = connection.execute_select(list_sql, qparams, platform=platform)
     return {"total": total, "items": _rows_to_dicts(cols, rows)}
 
 
-def get_log(log_id, table=None):
+def get_log(log_id, table=None, *, platform=None):
     """取单条完整记录（含 result_json）；无结果返回 None。"""
     table = table or load_table()
     cols, rows = connection.execute_select(
-        "SELECT * FROM %s WHERE id = :log_id" % table,
-        {"log_id": int(log_id)})
+        f"SELECT * FROM {table} WHERE {_id_filter(platform)}",
+        {"log_id": int(log_id)}, platform=platform)
     rows = _rows_to_dicts(cols, rows)
     return rows[0] if rows else None
 
 
-def update_annotation(log_id, annot_status, correct_answer, annotator, table=None):
+def update_annotation(log_id, annot_status, correct_answer, annotator, table=None, *, platform=None):
     """更新人工标注（含标注人留痕与标注时间），返回影响行数。"""
     table = table or load_table()
     sql = (
         "UPDATE %s SET annot_status = :annot_status, "
         "correct_answer = :correct_answer, annotator = :annotator, "
-        "annotated_at = CURRENT_TIMESTAMP WHERE id = :log_id" % table)
+        "annotated_at = CURRENT_TIMESTAMP WHERE %s" % (table, _id_filter(platform)))
     params = {
         "annot_status": annot_status,
         "correct_answer": correct_answer,
         "annotator": annotator,
         "log_id": int(log_id),
     }
-    return connection.execute_write(sql, params, table)
+    return connection.execute_write(sql, params, table, platform=platform)
 
 
 def stats(table=None, start_date=None, end_date=None, top_n=10, line=None,
@@ -418,7 +403,7 @@ def stats(table=None, start_date=None, end_date=None, top_n=10, line=None,
     ]
     if breakdown:
         queries.extend([group_sql("source", "cnt DESC"), group_sql(_CATEGORY, "cnt DESC")])
-    results = connection.read_only_snapshot(queries)
+    results = connection.read_only_snapshot(queries, platform=_LINE_PLATFORM.get(line))
 
     def groups(idx):
         return [{"key": r[0], "count": int(r[1])}

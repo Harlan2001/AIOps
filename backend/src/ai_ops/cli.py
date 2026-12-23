@@ -68,8 +68,12 @@ def _resolve_records(args):
             key[col] = float(val) if col == "seq_no" else val
     if key:
         src = ER.SOURCES[args.source]
-        key[ER.date_col_of(src, history)] = args.date
-        rec = ER.get_record(args.source, key, history=history)
+        date_col = ER.date_col_of(src, history)
+        if date_col in ER.key_cols_of(src, history):
+            key[date_col] = args.date
+            rec = ER.get_record(args.source, key, history=history)
+        else:
+            rec = ER.get_record(args.source, key, history=history, date=args.date)
         return [rec] if rec else []
     return ER.list_records(args.source, args.date, history=history, limit=limit)
 

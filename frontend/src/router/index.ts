@@ -1,10 +1,21 @@
 import { createRouter, createWebHistory } from 'vue-router'
 
+import { useConversations } from '@/stores/conversations'
 import { usePlatformStore } from '@/stores/platform'
 
 const router = createRouter({
   history: createWebHistory('/'),
+  scrollBehavior(to, from, saved) {
+    if (saved) return saved
+    return to.path === from.path ? false : { top: 0 }
+  },
   routes: [
+    {
+      path: '/knowledge',
+      name: 'knowledge',
+      component: () => import('@/views/knowledge/KnowledgeView.vue'),
+      meta: { title: '知识与记忆' },
+    },
     { path: '/', redirect: '/diagnose' },
     {
       path: '/dashboard',
@@ -34,7 +45,7 @@ const router = createRouter({
       path: '/preopen',
       name: 'preopen',
       component: () => import('@/views/preopen/PreopenView.vue'),
-      meta: { title: '开盘检查', platform: 'iquant' },
+      meta: { title: '业务巡检' },
     },
     {
       path: '/history',
@@ -63,8 +74,15 @@ router.beforeEach((to) => {
   return true
 })
 
-router.afterEach((to) => {
+router.afterEach((to, _from, failure) => {
+  if (failure) return
   const platform = usePlatformStore()
+  // 页面返回按钮和浏览器前进、后退都走这里。历史状态只保存平台和会话标识。
+  if (to.name === 'diagnose' && platform.ready && history.state?.chatPlatform === platform.platform) {
+    const sessions = useConversations()
+    const id = history.state.chatThread
+    if (typeof id === 'string' && id !== sessions.current.id) sessions.open(id)
+  }
   if (!platform.ready) { document.title = '选择监控平台 · AIOps'; return }
   document.title = `${String(to.meta.title ?? '工作台')} · AIOps · ${platform.current.name}`
 })

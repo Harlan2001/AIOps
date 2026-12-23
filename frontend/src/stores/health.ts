@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 
+import { usePlatformStore } from '@/stores/platform'
 import { getHealth } from '@/api/meta'
 import type { HealthStatus } from '@/types/contract'
 
@@ -26,7 +27,7 @@ export const useHealthStore = defineStore('health', {
       this.loading = true
       this.error = ''
       try {
-        const data = await getHealth()
+        const data = await getHealth(usePlatformStore().platform)
         if (requestGeneration !== refreshGeneration) return
         this.data = data
       } catch (e) {

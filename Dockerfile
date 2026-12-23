@@ -27,7 +27,7 @@ COPY backend/src ./src
 # 仅拷贝配置模板；真实配置（含密钥）由挂载/环境变量注入，绝不打进镜像
 COPY config/*.example ./config/
 
-RUN uv sync --frozen --no-dev --extra api
+RUN uv sync --frozen --no-dev --extra api --extra log --extra mysql
 
 EXPOSE 8000
 

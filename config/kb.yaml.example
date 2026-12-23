@@ -8,9 +8,9 @@
 enabled: true
 
 # 知识包根目录（其下必须含 manifest.json）。
-#   - 本机开发：指向你本地解压的 dimple-knowledge-base-main 目录
-#   - 容器/部署：通常为 /app/kb（只读挂载或随镜像打入）
-kb_root: "/path/to/dimple-knowledge-base-main"
+#   - 相对路径以项目根目录为准，可通过 AIOPS_KB_ROOT 覆盖。
+#   - Compose 将同一路径只读挂载到 /app/var/kb/dimple。
+kb_root: "var/kb/dimple"
 
 # 受众（投影范围）：
 #   common            标准通用知识（默认，不含任何客户私有内容，适合交付/公开仓库）

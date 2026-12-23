@@ -18,7 +18,7 @@ class FakeSelect:
     def add(self, key, cols, rows):
         self.routes.append((key, list(cols), [list(r) for r in rows]))
 
-    def __call__(self, sql, params=None):
+    def __call__(self, sql, params=None, *, platform=None):
         self.calls.append((sql, params))
         # 选择最具体（键最长）的命中，避免通用键抢先匹配。
         matches = [(key, cols, rows) for key, cols, rows in self.routes
@@ -107,7 +107,7 @@ def test_get_log_found_and_missing(fake):
     assert diag_repo.get_log(7)["id"] == 7
 
     class Empty(FakeSelect):
-        def __call__(self, sql, params=None):
+        def __call__(self, sql, params=None, *, platform=None):
             return ["id"], []
 
     fake2 = Empty()
@@ -128,12 +128,12 @@ def test_monitor_and_overview_drilldown(monkeypatch):
          ("dimple_alarm_note", "scheduled", "biz", "success", 0),
          ("dimple_member_hold", "scheduled", "other", "success", 0)])
 
-    def select(sql, params):
+    def select(sql, params, *, platform=None):
         cursor = db.execute(sql, params)
         return [col[0] for col in cursor.description], cursor.fetchall()
 
     monkeypatch.setattr(connection, "execute_select", select)
-    monkeypatch.setattr(connection, "read_only_snapshot", lambda queries: [
+    monkeypatch.setattr(connection, "read_only_snapshot", lambda queries, **kwargs: [
         select(sql, params) for sql, params in queries])
     assert diag_repo.monitor_summary("20261217", "ficc", "logs") == {
         "total": 2, "biz": 1, "technical": 1, "failed": 1}
@@ -148,7 +148,7 @@ def test_monitor_and_overview_drilldown(monkeypatch):
 
 
 def test_stats_zero_total(monkeypatch):
-    monkeypatch.setattr(connection, "read_only_snapshot", lambda q: [
+    monkeypatch.setattr(connection, "read_only_snapshot", lambda q, **kwargs: [
         (["cnt"], [[0]]), (["grp", "cnt"], []), (["grp", "cnt"], []),
         (["grp", "cnt"], []), (["cnt"], [[0]]), (["cnt"], [[0]]),
         (["cnt"], [[0]]),
@@ -160,7 +160,7 @@ def test_stats_zero_total(monkeypatch):
 
 
 def test_stats_aggregation(monkeypatch):
-    monkeypatch.setattr(connection, "read_only_snapshot", lambda q: [
+    monkeypatch.setattr(connection, "read_only_snapshot", lambda q, **kwargs: [
         (["cnt"], [[10]]),
         (["grp", "cnt"], [["20250321", 6], ["20250320", 4]]),
         (["grp", "cnt"], [["fund", 8]]),
@@ -209,7 +209,7 @@ def test_api_detail_404(monkeypatch):
     from ai_ops.store import diag_repo as repo
 
     with TestClient(app) as client:
-        monkeypatch.setattr(repo, "get_log", lambda i, table=None: None)
+        monkeypatch.setattr(repo, "get_log", lambda i, table=None, **kwargs: None)
         assert client.get("/v1/diagnoses/123").status_code == 404
 
 
@@ -220,7 +220,7 @@ def test_api_escalate_existing_log_uses_ephemeral_preview(monkeypatch):
     from ai_ops.api import app
     from ai_ops.store import diag_repo as repo
 
-    monkeypatch.setattr(repo, "get_log", lambda i, table=None: {
+    monkeypatch.setattr(repo, "get_log", lambda i, table=None, **kwargs: {
         "id": i,
         "source": "dimple_violation_order",
         "error_text": "违规委托：合约 au",
@@ -264,7 +264,7 @@ def test_update_annotation(monkeypatch):
     calls = []
     monkeypatch.setattr(
         connection, "execute_write",
-        lambda sql, params, table: calls.append((sql, params, table)))
+        lambda sql, params, table, **kwargs: calls.append((sql, params, table)))
     diag_repo.update_annotation(3, "wrong", "正确答案", "刘晓雨")
     sql, params, table = calls[0]
     assert "UPDATE" in sql
@@ -280,7 +280,7 @@ def test_api_annotation_200(monkeypatch):
     from ai_ops.store import diag_repo as repo
 
     with TestClient(app) as client:
-        monkeypatch.setattr(repo, "get_log", lambda i, table=None: {"id": i})
+        monkeypatch.setattr(repo, "get_log", lambda i, table=None, **kwargs: {"id": i})
         monkeypatch.setattr(repo, "update_annotation",
                             lambda *a, **k: 1)
         r = client.post("/v1/diagnoses/3/annotation", json={
@@ -308,7 +308,7 @@ def test_api_annotation_422_and_404(monkeypatch):
             "annot_status": "correct", "annotator": "  "})
         assert r2.status_code == 422
         # 记录不存在
-        monkeypatch.setattr(repo, "get_log", lambda i, table=None: None)
+        monkeypatch.setattr(repo, "get_log", lambda i, table=None, **kwargs: None)
         r3 = client.post("/v1/diagnoses/3/annotation", json={
             "annot_status": "correct", "annotator": "刘晓雨"})
         assert r3.status_code == 404
@@ -321,7 +321,7 @@ def test_api_annotation_503(monkeypatch):
     from ai_ops.store import diag_repo as repo
 
     with TestClient(app) as client:
-        def _boom(i, table=None):
+        def _boom(i, table=None, **kwargs):
             raise RuntimeError("table missing")
 
         monkeypatch.setattr(repo, "get_log", _boom)

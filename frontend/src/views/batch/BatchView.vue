@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { ClearOutlined, PlayCircleOutlined } from '@ant-design/icons-vue'
 
+import { useRoute } from 'vue-router'
 import { batchReplay } from '@/api/diagnose'
 import { ApiError } from '@/api/client'
 import PageHeader from '@/components/PageHeader.vue'
@@ -11,15 +12,16 @@ import StateBlock from '@/components/StateBlock.vue'
 import StatusTag from '@/components/StatusTag.vue'
 import { diagnoseSourcesForPlatform } from '@/constants/sources'
 import { usePlatformStore } from '@/stores/platform'
-import { classifyBatchItem, type BatchStatus } from '@/utils/batchStatus'
+import { classifyBatchItem, type BatchStatus } from './batchStatus'
 import { formatConfidence } from '@/utils/diagnosis'
 import { diagnosisClassLabel } from '@/utils/label'
 import type { BatchItem, DiagnosisResult } from '@/types/contract'
 
 const platform = usePlatformStore()
 const recordSources = computed(() => diagnoseSourcesForPlatform(platform.platform))
-const source = ref(recordSources.value[0]?.id ?? '')
-const date = ref('')
+const query = useRoute().query
+const source = ref(recordSources.value.find(item => item.id === query.source)?.id ?? recordSources.value[0]?.id ?? '')
+const date = ref(typeof query.date === 'string' && /^\d{8}$/.test(query.date) ? query.date : '')
 const dateError = ref('')
 const loading = ref(false)
 const errorMsg = ref('')
@@ -27,11 +29,12 @@ const truncated = ref(false)
 const maxBatch = ref(200)
 const items = ref<BatchItem[]>([])
 const hasRun = ref(false)
+const batchScope = ref('')
 let generation = 0
 
 const keyword = ref('')
-const classFilter = ref('')
-const statusFilter = ref<BatchStatus | ''>('')
+const classFilter = ref<string>()
+const statusFilter = ref<BatchStatus>()
 const mobilePage = ref(1)
 
 interface Row {
@@ -84,12 +87,13 @@ function onMobilePageChange(nextPage: number) {
 }
 
 const columns = [
-  { title: '报错文本', dataIndex: 'text', key: 'text', width: 360, ellipsis: true },
-  { title: '分类', dataIndex: 'cls', key: 'cls', width: 130 },
-  { title: '问题类型', dataIndex: 'type', key: 'type', width: 180 },
-  { title: '置信度', dataIndex: 'confidence', key: 'confidence', width: 100 },
-  { title: '结果状态', dataIndex: 'status', key: 'status', width: 120 },
-  { title: '操作', key: 'action', width: 110, fixed: 'right' as const },
+  { title: '序号', dataIndex:'key', key:'index', width:58 },
+  { title: '报错文本', dataIndex:'text', key:'text', ellipsis:true },
+  { title: '分类', dataIndex:'cls', key:'cls', width:84 },
+  { title: '问题类型', dataIndex:'type', key:'type', width:'19%', ellipsis:true },
+  { title: '置信度', dataIndex:'confidence', key:'confidence', width:78 },
+  { title: '结果状态', dataIndex:'status', key:'status', width:87 },
+  { title: '操作', key:'action', width:94 },
 ]
 
 const drawerVisible = ref(false)
@@ -101,11 +105,11 @@ function openDetail(row: Row) {
 }
 
 function toggleStatus(status: BatchStatus) {
-  statusFilter.value = statusFilter.value === status ? '' : status
+  statusFilter.value = statusFilter.value === status ? undefined : status
 }
 
 async function run() {
-  if (!source.value) return
+  if (loading.value || !source.value) return
   dateError.value = date.value ? '' : '请选择要回放的业务日期'
   if (dateError.value) return
 
@@ -116,12 +120,13 @@ async function run() {
   try {
     const response = await batchReplay(source.value, date.value)
     if (requestGeneration !== generation) return
+    batchScope.value = [recordSources.value.find(item => item.id === source.value)?.label, date.value].join(' · ')
     items.value = response.results
     truncated.value = response.truncated
     maxBatch.value = response.max_batch
     keyword.value = ''
-    classFilter.value = ''
-    statusFilter.value = ''
+    classFilter.value = undefined
+    statusFilter.value = undefined
     mobilePage.value = 1
   } catch (error) {
     if (requestGeneration !== generation) return
@@ -143,8 +148,8 @@ function clearResults() {
   loading.value = false
   errorMsg.value = ''
   keyword.value = ''
-  classFilter.value = ''
-  statusFilter.value = ''
+  classFilter.value = undefined
+  statusFilter.value = undefined
 }
 </script>
 
@@ -152,10 +157,10 @@ function clearResults() {
   <div class="page-shell">
     <PageHeader
       title="批量回放"
-      :description="`当前监控 ${platform.current.name} 平台。按错误来源和业务日期重新执行规则诊断，集中比较正常、降级与失败结果，并逐条查看完整诊断报告。`"
+      description="按来源和业务日期重新诊断。回放结果单独归类，不计入今日实时异常。"
     >
       <template #extra>
-        <a-button v-if="rows.length" @click="clearResults"><ClearOutlined /> 清空结果</a-button>
+        <a-button v-if="rows.length" :disabled="loading" @click="clearResults"><ClearOutlined /> 清空结果</a-button>
       </template>
     </PageHeader>
 
@@ -163,11 +168,11 @@ function clearResults() {
       <a-form v-if="recordSources.length" layout="vertical" @submit.prevent="run">
         <div class="replay-form">
           <a-form-item label="错误来源" required>
-            <a-select v-model:value="source" :options="recordSources.map((item) => ({ value: item.id, label: `${item.label}（${item.id}）` }))" />
+            <a-select :disabled="loading" v-model:value="source" :options="recordSources.map((item) => ({ value: item.id, label: `${item.label}（${item.id}）` }))" />
           </a-form-item>
           <a-form-item label="业务日期" required :validate-status="dateError ? 'error' : ''" :help="dateError">
             <a-date-picker
-              v-model:value="date"
+              v-model:value="date" :disabled="loading"
               value-format="YYYYMMDD"
               format="YYYY-MM-DD"
               placeholder="选择回放日期"
@@ -189,7 +194,7 @@ function clearResults() {
         message="当前平台暂不支持历史错误表回放"
         description="后端批量回放目前仅支持 Dimple 的 7 张历史错误表；iQuant 平台可先在“诊断会话”粘贴报错日志，后续接入 iQuant 历史来源后会自动开放。"
       />
-      <p v-if="recordSources.length" class="replay-hint">单次同步请求可能耗时数分钟，请保持页面打开。页面不会显示虚构的进度百分比；服务未提供后台取消能力。</p>
+      <p v-if="recordSources.length" class="replay-hint">单次最多回放 {{ maxBatch }} 条，执行期间请保持页面打开。</p>
     </a-card>
 
     <a-alert
@@ -216,7 +221,7 @@ function clearResults() {
 
     <a-card v-if="recordSources.length || rows.length || loading || errorMsg" class="results-card">
       <template #title>回放结果</template>
-      <template v-if="rows.length" #extra><span class="result-total">共 {{ rows.length }} 条</span></template>
+      <template v-if="rows.length" #extra><span class="result-total">{{ batchScope }} · 共 {{ rows.length }} 条</span></template>
 
       <StateBlock v-if="loading && !rows.length" loading :loading-rows="7" />
       <StateBlock v-else-if="errorMsg && !rows.length" :error="errorMsg" @retry="run" />
@@ -228,13 +233,13 @@ function clearResults() {
       <template v-else>
         <div class="summary-grid" aria-label="按结果状态筛选">
           <button type="button" class="summary-item" :aria-pressed="statusFilter === 'normal'" @click="toggleStatus('normal')">
-            <span><i class="dot normal" />正常</span><strong>{{ counts.normal }}</strong>
+            <span><i class="dot normal" />正常</span><strong>{{ counts.normal }}</strong><small>{{ (counts.normal / rows.length * 100).toFixed(1) }}%</small>
           </button>
           <button type="button" class="summary-item" :aria-pressed="statusFilter === 'degraded'" @click="toggleStatus('degraded')">
-            <span><i class="dot degraded" />降级</span><strong>{{ counts.degraded }}</strong>
+            <span><i class="dot degraded" />降级</span><strong>{{ counts.degraded }}</strong><small>{{ (counts.degraded / rows.length * 100).toFixed(1) }}%</small>
           </button>
           <button type="button" class="summary-item" :aria-pressed="statusFilter === 'error'" @click="toggleStatus('error')">
-            <span><i class="dot error" />异常</span><strong>{{ counts.error }}</strong>
+            <span><i class="dot error" />异常</span><strong>{{ counts.error }}</strong><small>{{ (counts.error / rows.length * 100).toFixed(1) }}%</small>
           </button>
         </div>
 
@@ -256,12 +261,13 @@ function clearResults() {
               :columns="columns"
               :data-source="filteredRows"
               :pagination="{ pageSize: 10, hideOnSinglePage: true }"
-              :scroll="{ x: 1100 }"
+              size="small" table-layout="fixed"
               :locale="{ emptyText: '没有符合当前筛选条件的结果，请调整筛选' }"
               row-key="key"
             >
               <template #bodyCell="{ column, record }">
-                <span v-if="column.key === 'text'" class="cell-text" :title="record.text">{{ record.text }}</span>
+                <span v-if="column.key === 'index'" class="result-total">{{ String(record.key + 1).padStart(3,'0') }}</span>
+                <span v-else-if="column.key === 'text'" class="cell-text" :title="record.text">{{ record.text }}</span>
                 <StatusTag v-else-if="column.key === 'cls'" :status="record.cls" />
                 <span v-else-if="column.key === 'confidence'" class="numeric-cell">{{ formatConfidence(record.confidence) }}</span>
                 <StatusTag
@@ -269,7 +275,7 @@ function clearResults() {
                   :status="record.status === 'normal' ? 'normal' : record.status === 'degraded' ? 'degraded' : 'error'"
                   :label="record.status === 'normal' ? '正常' : record.status === 'degraded' ? '降级' : '异常'"
                 />
-                <a-button v-else-if="column.key === 'action'" type="link" size="small" @click="openDetail(record)">查看详情</a-button>
+                <a-button v-else-if="column.key === 'action'" type="link" size="small" @click="openDetail(record)">{{ record.status === 'error' ? '查看原因' : '查看诊断' }}</a-button>
               </template>
             </a-table>
           </div>
@@ -312,11 +318,7 @@ function clearResults() {
     <ResponsiveDrawer v-model:open="drawerVisible" title="回放诊断详情" :width="780">
       <template v-if="current?.error">
         <a-result status="error" title="该记录诊断失败" :sub-title="current.error" />
-        <a-collapse ghost>
-          <a-collapse-panel key="input" header="查看原始记录">
-            <pre class="raw-record">{{ current.record.text }}</pre>
-          </a-collapse-panel>
-        </a-collapse>
+        <h3>原始记录</h3><pre class="raw-record">{{ current.record.text }}</pre>
       </template>
       <ResultCard v-else-if="current?.result" :result="current.result" />
       <a-empty v-else description="该记录没有可展示的结果" />
@@ -325,13 +327,16 @@ function clearResults() {
 </template>
 
 <style scoped>
+.results-card :deep(.ant-table-cell) { padding:13px 10px; font-size:13px; }
+.results-card :deep(.ant-table-thead th) { font-weight:400; color:var(--text-secondary); }
+.replay-form-card :deep(.ant-form-item) { margin-bottom:14px; }
 .replay-form-card {
   margin-bottom: 20px;
 }
 
 .replay-form {
   display: grid;
-  grid-template-columns: minmax(260px, 1fr) minmax(220px, 0.7fr) 160px;
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 0.7fr) 130px;
   gap: 16px;
 }
 
@@ -388,8 +393,10 @@ function clearResults() {
   color: var(--text-secondary);
 }
 
-.summary-item strong {
-  font-size: 22px;
+.summary-item small { color:var(--text-secondary); font-size:12px; }
+.summary-item strong { margin:0 8px 0 auto;
+  font-size: 19px;
+  font-weight: 500;
 }
 
 .dot {
@@ -435,6 +442,8 @@ function clearResults() {
 }
 
 @media (max-width: 767px) {
+  .summary-item small { display:none; }
+  .results-card :deep(.ant-card-head-wrapper) { flex-wrap:wrap; padding-block:8px; }
   .desktop-records {
     display: none;
   }
@@ -514,6 +523,7 @@ function clearResults() {
 }
 
 @media (max-width: 480px) {
+  .summary-item strong { margin:0; }
   .summary-item {
     align-items: flex-start;
     flex-direction: column;

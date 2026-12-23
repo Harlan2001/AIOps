@@ -424,3 +424,15 @@ def test_scheduler_registers_iquant_job(monkeypatch):
     job = sched.get_job("iquant_realtime")
     assert job is not None
     assert job.max_instances == 1
+
+
+def test_bad_page_size_releases_lock(monkeypatch, tmp_path):
+    monkeypatch.setattr(C, "load_iquant_config", lambda: _enabled_cfg(page_size="bad"))
+    cursor = C.CursorStore(path=tmp_path / "c.json")
+    with pytest.raises(ValueError) as caught:
+        C.run_realtime_collection(svc=FakeService(), client=FakeClient([]), cursor=cursor)
+    # 保留异常栈，确保释放由 finally 完成，不依赖垃圾回收。
+    assert caught.value
+    lock = C._InterProcessLock(cursor.path.with_suffix(".json.lock"))
+    assert lock.acquire()
+    lock.release()

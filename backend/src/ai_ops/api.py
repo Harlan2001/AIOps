@@ -9,13 +9,31 @@
   - 启动：uv sync --extra api && uvicorn ai_ops.api:app --host 0.0.0.0 --port 8000
 """
 from contextlib import asynccontextmanager
-from datetime import datetime
 from typing import Literal
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
 
+from ai_ops import api_operations, api_workspace, config
+from ai_ops import inspection_responses as responses
+from ai_ops.api_models import (
+    AnnotationRequest,
+    BatchDiagnoseRequest,
+    BatchItemModel,
+    BatchResponseModel,
+    DiagnoseRequest,
+    DiagnosisResultModel,
+    InspectionAction,
+    InspectionFeedback,
+    InspectionHandling,
+    InspectionPlan,
+    InspectionQuestion,
+    InspectionReview,
+    InspectionThreshold,
+    InspectionUnknown,
+    LogInvestigationRequest,
+    WorkflowRequest,
+)
 from ai_ops.application import (
     Conflict,
     InvalidInput,
@@ -23,99 +41,14 @@ from ai_ops.application import (
     Unavailable,
     diagnosis,
     history,
+    inspections,
     investigation,
+    monitoring,
 )
 from ai_ops.platforms import Platform
 from ai_ops.scheduler import runner as scheduler_runner
 from ai_ops.service import MAX_BATCH, DiagnosticService
-
-# ---------- 请求契约（pydantic） ----------
-
-
-class RecordQuery(BaseModel):
-    """按来源/日期/主键定位错误记录（用于 diagnose 的取数模式）。"""
-    source: str | None = None
-    date: str = ""
-    key: dict | None = None
-
-
-class DiagnoseRequest(BaseModel):
-    """单条诊断：传文本（text 模式），或 source+key 从 GaussDB 取数（record 模式）。
-
-    escalate：D1 方案 C 升级开关，默认 false（零 token、不检索 KB、不调 LLM）。
-    """
-    text: str | None = None
-    platform: Platform | None = None
-    auto_fallback: bool = False
-    text_source: Literal["iquant_log"] | None = None
-    ldate: str = ""
-    errcode: int = 0
-    lsection: str = ""
-    record: RecordQuery | None = None
-    include_report: bool = False
-    escalate: bool = False
-
-
-class BatchDiagnoseRequest(BaseModel):
-    """批量诊断：items 传文本列表（逐条 escalate），或 source+date 整表回放（纯规则）。"""
-    items: list[DiagnoseRequest] | None = None
-    source: str | None = None
-    date: str = ""
-
-
-class LogInvestigationRequest(BaseModel):
-    model_config = {"extra": "forbid"}
-    text: str
-    database_action: Literal["risk", "institution", "service", "all"] | None = None
-
-
-class WorkflowRequest(BaseModel):
-    model_config = {"extra": "forbid"}
-    text: str
-    action: Literal["inspect", "query"] = "inspect"
-    run_id: str | None = None
-    step_id: str | None = None
-
-
-# ---------- 响应契约（对齐 contract.DiagnosisResult） ----------
-
-
-class AnswerModel(BaseModel):
-    root: str | None = None
-    actions: list[str] = []
-    confidence: float | None = None
-    secondary: list[dict] = []
-    evidence_note: str | None = None
-    # 语义召回方式：keyword 精确 / synonym 口语同义词 / fuzzy 字符模糊（默认 None）
-    match_kind: str | None = None
-
-
-class DiagnosisResultModel(BaseModel):
-    text: str = ""
-    errcode: int = 0
-    ldate: str = ""
-    loc: str = ""
-    rule_res: dict | None = None
-    kb_card: dict | None = None
-    answer: AnswerModel | None = None
-    source: str = ""
-    escalated: bool = False
-    telemetry: dict | None = None
-    report: str | None = None
-
-
-class BatchItemModel(BaseModel):
-    record: dict
-    result: DiagnosisResultModel | None = None
-    error: str | None = None
-
-
-class BatchResponseModel(BaseModel):
-    count: int
-    truncated: bool = False
-    max_batch: int
-    results: list[BatchItemModel]
-
+from ai_ops.store.workspace import WorkspaceError
 
 # ---------- 应用与依赖注入 ----------
 
@@ -124,7 +57,11 @@ class BatchResponseModel(BaseModel):
 async def lifespan(app: FastAPI):
     service = DiagnosticService()
     app.state.service = service
-    # 方案 A：仅在 schedule.enabled=true 时创建并启动进程内巡检，默认 None 不启动。
+    # 调度器按各任务的独立配置注册任务。全部关闭时不启动。
+    if (config._setting("AIOPS_SCHEDULER_ENABLED") or "false").lower() not in ("true", "1", "on"):
+        app.state.scheduler = None
+        yield
+        return
     scheduler = scheduler_runner.build_scheduler(service)
     scheduler_runner.start_scheduler(scheduler)
     app.state.scheduler = scheduler
@@ -142,11 +79,14 @@ app = FastAPI(
 )
 
 
+api_workspace.install(app)
+app.include_router(api_operations.router)
+
 def get_service(request: Request) -> DiagnosticService:
     return request.app.state.service
 
 
-_ERROR_STATUS = {NotFound: 404, Conflict: 409, InvalidInput: 422, Unavailable: 503}
+_ERROR_STATUS = {WorkspaceError: 503, NotFound: 404, Conflict: 409, InvalidInput: 422, Unavailable: 503}
 
 
 def _error_response(request: Request, exc: Exception):
@@ -180,18 +120,69 @@ def _batch_item(rec, res) -> BatchItemModel:
 
 
 @app.get("/healthz")
-def healthz(request: Request):
-    """存活 + 深度自检：GaussDB 连接、规则加载数。"""
-    svc = get_service(request)
-    gauss = svc.check_gauss()
-    return {
-        "status": "ok" if gauss["ok"] else "degraded",
-        "service": "ai-ops-api",
-        "gauss": {"ok": gauss["ok"], "msg": gauss["msg"]},
-        "rules_count": len(svc.eng.types),
-        "noise_keywords": len(svc.eng.noise_kw),
-        "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-    }
+def healthz(request: Request, platform: Platform | None = None):
+    """检查平台诊断库 TCP 端口和规则加载数。省略平台时检查原 GaussDB。"""
+    return monitoring.health(get_service(request), platform)
+
+
+@app.get("/v1/inspections", response_model=responses.BusinessChecks, response_model_exclude_unset=True)
+def business_checks(platform: Platform):
+    """按平台读取盘前、盘中、盘后汇总。空时段表示尚无数据。"""
+    return inspections.business_checks(platform)
+
+
+@app.get("/v1/inspections/report", response_model=responses.DailyReport, response_model_exclude_unset=True)
+def inspection_report(platform: Platform, source: Literal["mock", "snapshot"]):
+    """按平台和来源生成当日巡检与复盘文本。"""
+    return inspections.report(platform, source)
+
+
+@app.post("/v1/inspections/feedback", response_model=responses.Feedback, response_model_exclude_unset=True)
+def rate_inspection_report(body: InspectionFeedback):
+    return inspections.rate_report(**body.model_dump())
+
+
+@app.post("/v1/inspections/unknown", response_model=responses.FollowUp, response_model_exclude_unset=True)
+def review_unknown(body: InspectionUnknown):
+    return inspections.review_unknown(**body.model_dump())
+
+
+@app.post("/v1/inspections/threshold", response_model=responses.Threshold, response_model_exclude_unset=True)
+def preview_inspection_threshold(body: InspectionThreshold):
+    return inspections.save_threshold(**body.model_dump())
+
+
+@app.get("/v1/inspections/plans", response_model=responses.Plans, response_model_exclude_unset=True)
+def inspection_plans(platform: Platform):
+    return inspections.plans(platform)
+
+
+@app.post("/v1/inspections/plans", response_model=responses.Plans, response_model_exclude_unset=True)
+def update_inspection_plans(body: InspectionPlan):
+    return inspections.plans(**body.model_dump())
+
+
+@app.post("/v1/inspections/handling", response_model=responses.Handling, response_model_exclude_unset=True)
+def record_handling(body: InspectionHandling):
+    return inspections.record_handling(**body.model_dump())
+
+
+@app.post("/v1/inspections/action", response_model=responses.Incident | responses.Retry, response_model_exclude_unset=True)
+def manage_inspection(body: InspectionAction):
+    """管理当前模拟告警的提醒，不触发诊断或现场操作。"""
+    return inspections.manage_alert(body.platform, body.event_id, body.action, body.context_id)
+
+
+@app.post("/v1/inspections/ask", response_model=responses.Answer, response_model_exclude_unset=True)
+def ask_inspection(body: InspectionQuestion):
+    """仅根据本次巡检已取得的证据回答追问，不执行查询。"""
+    return inspections.answer_question(body.platform, body.context_id, body.question)
+
+
+@app.post("/v1/inspections/review", response_model=responses.Verified | responses.Rejected, response_model_exclude_unset=True)
+def review_inspection(body: InspectionReview):
+    """确认或拒绝一次模拟快照复核。"""
+    return inspections.review(body.platform, body.token, body.decision, include_log=body.include_log)
 
 
 @app.get("/v1/iquant/status")
@@ -201,7 +192,7 @@ def iquant_status(service: str | None = None, refresh: bool = False):
     refresh=true 时立即执行一次探测并更新快照；否则读取最近一次调度结果。
     service=<name> 仅返回单个服务；从无快照时返回 status=no_data（200，前端可引导）。
     """
-    return history.snapshot(service, refresh)
+    return monitoring.snapshot(service, refresh)
 
 
 @app.get("/v1/iquant/preopen/status")
@@ -211,7 +202,7 @@ def iquant_preopen_status(service: str | None = None, refresh: bool = False):
     refresh=true 立即执行一次检查并更新快照；否则读取最近一次结果。
     service=<name> 仅返回单个服务；从无快照时返回 status=no_data（200，前端可引导）。
     """
-    return history.snapshot(service, refresh, preopen=True)
+    return monitoring.snapshot(service, refresh, preopen=True)
 
 
 @app.post("/v1/diagnose", response_model=DiagnosisResultModel)
@@ -261,7 +252,7 @@ def rules(request: Request, platform: Platform | None = None):
 @app.get("/v1/diagnoses/monitor-summary")
 def monitor_summary(business_date: str, line: Literal["metal", "ficc"]):
     """指定平台、业务日的实时异常数量，失败数是诊断执行失败的子集。"""
-    return history.monitor_summary(business_date, line)
+    return monitoring.monitor_summary(business_date, line)
 
 
 @app.get("/v1/diagnoses/stats")
@@ -313,13 +304,6 @@ def diagnosis_detail(log_id: int, request: Request, platform: Platform | None = 
 def diagnosis_escalate(log_id: int, request: Request, platform: Platform | None = None):
     """已有日志的按需升级预览，不新增手工诊断事件、不覆盖原始日志。"""
     return history.preview(get_service(request), log_id, platform)
-
-
-class AnnotationRequest(BaseModel):
-    """人工纠错入参：标注结论 + 正确答案 + 标注人（留痕）。"""
-    annot_status: str                       # correct / wrong
-    correct_answer: str | None = None
-    annotator: str
 
 
 @app.post("/v1/diagnoses/{log_id}/annotation")

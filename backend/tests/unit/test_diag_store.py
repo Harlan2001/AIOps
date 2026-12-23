@@ -140,12 +140,12 @@ def test_service_marks_persist_error_without_raising(monkeypatch):
     assert out["_persist_error"] == "诊断结果落库失败"
 
 
-def test_is_enabled_returns_false_on_config_error(monkeypatch):
+def test_is_enabled_returns_unknown_on_config_error(monkeypatch):
     def _boom(domain):
         raise RuntimeError("bad yaml")
 
     monkeypatch.setattr(persist, "load_config", _boom)
-    assert persist.is_enabled() is False
+    assert persist.is_enabled() is None
 
 
 def test_manual_fingerprint_unique_scheduled_stable():
@@ -162,7 +162,7 @@ def test_upsert_sql_clears_annotation(monkeypatch):
     captured = []
     monkeypatch.setattr(
         connection, "execute_write",
-        lambda sql, params, table: captured.append(sql))
+        lambda sql, params, table, **kwargs: captured.append(sql))
     diag_repo.upsert_log(diag_repo.build_entry(
         {"text": "x"}, _envelope(), "scheduled"))
     sql = captured[0]
@@ -188,7 +188,7 @@ def test_execute_select_blocks_dangerous_statements():
 
 def test_stats_uses_single_snapshot(monkeypatch):
     # 七组查询，每次返回 (cols, rows)；验证只调用一次快照且口径一致
-    def snap(queries):
+    def snap(queries, **kwargs):
         snap.calls.append(len(queries))
         return [
             (["cnt"], [(7,)]),
@@ -248,3 +248,11 @@ def test_service_diagnose_with_persistence_disabled(monkeypatch):
                         lambda *a, **k: pytest.fail("不应执行写操作"))
     out = svc.diagnose_rule_only({"text": "导表成功"})
     assert out["rule_res"]["class"] == "noise"
+
+
+def test_invalid_config_signals_retry_without_disclosing_reason(monkeypatch, caplog):
+    def broken(domain):
+        raise ValueError("private-data")
+    monkeypatch.setattr(persist, "load_config", broken)
+    assert persist.persist_diagnosis({}, {}, "scheduled") is False
+    assert "private-data" not in caplog.text

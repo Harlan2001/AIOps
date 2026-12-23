@@ -57,6 +57,16 @@ def config_file(name):
     return config_dir() / (name + ".yaml")
 
 
+def knowledge_root(value):
+    """相对知识包路径以项目根为基准。安装态使用 /app，空配置仍保持禁用检索。"""
+    if not value:
+        return ""
+    path = Path(value)
+    if not path.is_absolute():
+        path = (REPO_ROOT or Path("/app")) / path
+    return str(path)
+
+
 def reports_dir():
     return _dir("reports", env="AIOPS_REPORTS_DIR", create=True)
 
