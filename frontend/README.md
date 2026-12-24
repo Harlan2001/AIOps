@@ -53,3 +53,9 @@ src/
 ├─ utils/        # 跨页面共享的纯函数
 └─ views/        # 诊断、批量、看板、实时监控、盘前检查及各自专用逻辑
 ```
+
+## 双平台巡检联动验收
+
+在项目根目录执行 `uv --directory backend sync --locked --extra api --extra log`，再到 frontend 执行 `npm ci` 和 `npx playwright install chromium`。最后运行 `npm run test:inspections`。若 Python 安装在其他位置，可通过 `npm run test:inspections -- <解释器路径>` 指定。
+
+脚本使用独立演示端口和临时模拟数据，通过 TestClient 调用巡检接口，不启动真实服务生命周期。浏览器安装需要可用的下载源。

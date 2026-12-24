@@ -1,13 +1,170 @@
-.op-card{padding:18px 20px;margin:12px 0;border:1px solid #353535;border-radius:10px;background:#171717;overflow-wrap:anywhere;min-width:0;color:#e4e4e4;font-size:13px;line-height:1.65}
-.op-card header,.op-tags{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-.op-card h3{margin:0 auto 0 0;font-size:16px}
-.op-card summary{cursor:pointer;color:#b4cdeb}
-.op-card p,.op-card small{color:#b6b6b6;margin:8px 8px 8px 0}
-.op-card [role=alert],.op-card .bad{color:#ffa996}
-.op-tags{margin:12px 0}
-.op-tags span{background:#242424;padding:5px 10px;border-radius:5px;font-variant-numeric:tabular-nums}
-.op-scroll{max-height:330px;overflow:auto}
-.op-card table{border-collapse:collapse;width:100%;min-width:510px;text-align:left}
-.op-card td,.op-card th{padding:9px;border-bottom:1px solid #343434}
-.op-card th{color:#bbb;position:sticky;top:0;background:#1b1b1b;z-index:1}
-.op-card td:first-child{min-width:100px}
+.op-card {
+  min-width: 0;
+  margin: 0 0 12px;
+  padding: 13px 15px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text-primary);
+  background: var(--surface);
+  font-size: 12.5px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.op-card header,
+.op-inline {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.op-card h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 auto 0 0;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.op-card h3 .anticon {
+  color: var(--accent);
+  font-size: 14px;
+}
+
+.op-card .ant-btn {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+  box-shadow: none;
+  border-radius: 6px;
+}
+
+.op-card summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  padding: 6px 0;
+  font-size: 12px;
+}
+
+.op-card summary:hover,
+.op-card a:hover {
+  color: var(--text-primary);
+}
+
+.op-card p {
+  margin: 6px 0 0;
+}
+
+.op-card p,
+.op-card small,
+.op-muted {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.op-card [role="alert"],
+.op-card .bad {
+  color: var(--danger);
+}
+
+.op-card a {
+  color: var(--blue-text);
+  font-size: 12px;
+}
+
+.op-card .accent {
+  color: var(--accent);
+}
+
+.op-card .good {
+  color: var(--success);
+}
+
+.op-card .review {
+  color: var(--warning);
+}
+
+.op-scroll {
+  max-height: 300px;
+  overflow: auto;
+}
+
+.op-card table {
+  border-collapse: collapse;
+  width: 100%;
+  min-width: 480px;
+  text-align: left;
+  font-size: 12px;
+}
+
+.op-card td,
+.op-card th {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.op-card th {
+  color: var(--text-muted);
+  position: sticky;
+  top: 0;
+  background: var(--surface-subtle);
+  z-index: 1;
+  font-weight: 500;
+}
+
+.op-card .op-split {
+  margin-top: 11px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-soft);
+}
+
+/* 去除左侧彩色竖条，改用干净紧凑的独立微卡容器 */
+.op-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr));
+  gap: 8px;
+  margin: 10px 0 2px;
+}
+
+.op-facts > div {
+  min-width: 0;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-soft);
+}
+
+.op-facts strong {
+  display: block;
+  font-weight: 600;
+  font-size: 18px;
+  line-height: 1.3;
+  margin-top: 3px;
+}
+
+.op-dot {
+  display: inline-block;
+  vertical-align: 1px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  margin-right: 6px;
+}
+
+@media (max-width: 640px) {
+  .op-card {
+    padding: 12px;
+  }
+
+  .op-card h3 {
+    flex-basis: 100%;
+  }
+
+  .op-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

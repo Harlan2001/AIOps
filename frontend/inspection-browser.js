@@ -46,7 +46,8 @@ try {
     const newChat=page.getByRole('button',{name:'新建会话'})
     const home=origin+'diagnose'
     const notice=page.locator('button.notice')
-    const cards=page.getByRole('region',{name:'今日巡检'}).locator('.stages button')
+    const messages=page.getByRole('button',{name:'全部巡检通知'})
+    const ruleButton=page.getByRole('button',{name:'巡检规则',exact:true})
     const report=page.locator('.approval .report-preview')
     for (const [metric,delta,reject] of [['board_missing','2 项',false],['volume','5 笔',true],['clearing','7 分钟',false]]) {
       await request({platform,case:metric})
@@ -56,11 +57,13 @@ try {
       await page.waitForURL(url=>url.searchParams.get('metric')===metric)
       if (metric==='volume') {
         await page.getByText(/高于同期范围/).waitFor()
+        await ruleButton.click()
         await page.getByPlaceholder('草稿上限').fill('500')
         await page.getByText('保存并试算').click()
         await page.getByText(/试算正常/).waitFor()
-        await page.getByText('撤销草稿').click()
-        await page.getByText(/试算正常/).waitFor({state:'hidden'})
+        await page.getByRole('button',{name:'撤销草稿',exact:true}).click()
+        await page.getByRole('button',{name:'撤销草稿',exact:true}).waitFor({state:'hidden'})
+        await page.locator('.ant-drawer-open .ant-drawer-close').click()
       }
       if (metric==='board_missing') {
         await page.getByRole('button',{name:'确认告警'}).click()
@@ -134,13 +137,24 @@ try {
     const recovered=(await poll()).checks.clearing
     assert.equal(recovered.status,'normal')
     assert.equal(recovered.recovered_id,repeated.event_id)
-    await notice.waitFor({state:'detached'})
-    assert.equal(await cards.count(),3,'异常恢复后保留三个时段')
+    await notice.filter({hasText:'超限'}).waitFor({state:'detached'})
+    // 无异常也保留各时段入口，手动翻页和自动轮播都在同一栏完成。
+    await page.getByRole('button',{name:'下一条',exact:true}).click()
+    await notice.filter({hasText:'盘中'}).waitFor()
+    await page.getByRole('button',{name:'继续轮播'}).click()
+    await page.mouse.move(1,1)
+    await page.clock.runFor(5600)
+    await notice.filter({hasText:'盘后'}).waitFor()
+    await page.getByRole('button',{name:'暂停轮播'}).click()
+    await messages.click()
+    await page.locator('.list b').nth(2).waitFor()
+    assert.deepEqual(await page.locator('.list b').allTextContents(),['盘前','盘中','盘后'])
+    await page.locator('.ant-drawer-open .ant-drawer-close').click()
     await request({platform,case:'broken'})
     await poll()
-    const error=page.getByText('业务巡检读取失败',{exact:false})
+    const error=page.getByRole('button',{name:'业务巡检读取失败'})
     await error.waitFor()
-    assert.equal(await notice.count(),0)
+    assert.equal(await notice.filter({hasText:'超限'}).count(),0)
     await request({platform,case:'clearing'})
     const recurrence=(await poll()).checks.clearing
     assert.ok(recurrence.opened && recurrence.event_id!==repeated.event_id)
@@ -208,7 +222,13 @@ try {
     assert.match(await daily.innerText(),/事件复盘[\s\S]*恢复于/)
     if (platform==='iquant') {
       await page.goto(home)
-      await page.getByLabel('报错文本').fill('ERROR sample iQuant 模拟曲线核查')
+      const log='ERROR sample iQuant 模拟曲线核查'
+      const file=page.waitForEvent('filechooser')
+      await page.getByText('导入日志',{exact:true}).click()
+      await (await file).setFiles({name:'case.log',mimeType:'text/plain',buffer:Buffer.from(log)})
+      await page.getByLabel('报错文本').waitFor()
+      await page.getByText('导入日志',{exact:true}).waitFor({state:'hidden'})
+      assert.equal(await page.getByLabel('报错文本').inputValue(),log)
       await page.getByRole('button',{name:'发送',exact:true}).click()
       const progress=page.getByLabel('技术排障进度')
       await progress.filter({hasText:'下一次读取需确认'}).waitFor()

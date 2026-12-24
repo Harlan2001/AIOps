@@ -4,6 +4,10 @@ from ai_ops.ops.workspace_schema import install
 from ai_ops.store.workspace import transaction
 
 TABLES = {
+    "monitor_watch": """owner BIGINT NOT NULL,env BIGINT NOT NULL,service VARCHAR(128) NOT NULL,
+      group_key CHAR(64) NOT NULL DEFAULT '',example_id BIGINT,
+      PRIMARY KEY(owner,env,service,group_key),
+      FOREIGN KEY(owner) REFERENCES aiops_user(id),FOREIGN KEY(env) REFERENCES aiops_environment(id)""",
     "patrol": """id BIGINT AUTO_INCREMENT PRIMARY KEY, env BIGINT NOT NULL,owner BIGINT NOT NULL,
       phase VARCHAR(12) NOT NULL, mode VARCHAR(12) NOT NULL,due DATETIME NOT NULL,started DATETIME(6),
       finished DATETIME(6),state VARCHAR(20) NOT NULL,evidence JSON,INDEX(env,due),INDEX(state,due),

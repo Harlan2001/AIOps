@@ -6,7 +6,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from threading import Lock
 
-from ai_ops.application import Conflict
+from ai_ops.application import Conflict, InvalidInput, NotFound
 from ai_ops.application.archive import clean
 from ai_ops.dimple import observations as dimple
 from ai_ops.iquant import observations as iquant
@@ -19,6 +19,30 @@ locks = {p: Lock() for p in READERS}
 
 def now():
     return datetime.now(CN)
+
+
+def watchlist(uid, scope):
+    day = now().date()
+    sample, items, hourly = repo.watchlist(uid, scope[1], day)
+    # 同一服务可能有多个日志文件。未采集或部分文件读取失败时，不能据此声称零异常。
+    states = {}
+    for source in json.loads(sample["details"]) if sample else []:
+        states.setdefault(source["name"], []).append(source.get("count") is not None)
+    for row in items:
+        results = states.get(row["service"])
+        row["available"] = bool(results and all(results))
+        if not row["available"] and not row["total"]:
+            row["total"] = None
+        if not row["group_key"]:
+            row["example"] = None
+    return dict(day=day, checked=sample["checked"] if sample else None, items=items, hourly=hourly)
+
+
+def set_watch(uid, scope, service, group_key, active):
+    if not service.strip() or service != service.strip():
+        raise InvalidInput("请检查服务名")
+    if not repo.set_watch(uid, scope, now().date(), service, group_key, active):
+        raise NotFound("当前环境今天没有这组采样，请刷新后重新选择")
 
 
 def digest(value):

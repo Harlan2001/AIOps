@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { message } from 'ant-design-vue'
 import { useRouter } from 'vue-router'
 import { FileTextOutlined, MonitorOutlined, HistoryOutlined } from '@ant-design/icons-vue'
 import { getDiagnoses, getDiagnosisDetail } from '@/api/diagnoses'
@@ -64,10 +65,22 @@ function fillAlarm(row: DiagLogItem) {
   emit('fill', row.error_text!, row.business_date || undefined)
 }
 
-function example() {
-  emit('fill', platform.isIquant
-    ? '风控项 在市报价市场偏离'
-    : '[合约=>Au(T+D)]结算价不存在')
+const filePicker = ref<HTMLInputElement>()
+async function importLog(event:Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  if (file.size > 1024 * 1024) return message.warning('请选择 1 MiB 以内的日志片段，保留一次报错及相关堆栈。')
+  try {
+    const log = new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer()).trim()
+    if (disposed || props.hasInput) return
+    if (!log || log.includes('\0')) throw new Error()
+    emit('fill', log)
+    message.info('已填入输入框。发送前请保留一次报错，并移除敏感信息。')
+  } catch {
+    message.warning('未读取到有效文本，请选择 UTF-8 编码的日志文件。')
+  }
 }
 
 function showHistory(id?: number) {
@@ -101,7 +114,8 @@ async function review(id: number) {
     <div class="shortcuts">
       <template v-if="!hasInput">
         <a-button size="small" :disabled="!!opening" @click="chooseAlarm"><MonitorOutlined /> 从实时监控选择</a-button>
-        <a-button size="small" :disabled="!!opening" @click="example"><FileTextOutlined /> 填入示例日志</a-button>
+        <input ref="filePicker" hidden type="file" accept=".txt,.log,text/plain" @change="importLog" />
+        <a-button size="small" :disabled="!!opening" title="读取本机 UTF-8 文本或日志，最多 1 MiB，手动确认发送" @click="filePicker?.click()"><FileTextOutlined /> 导入日志</a-button>
       </template>
       <a-button v-if="hasInput || !recent" class="history-link" size="small" :disabled="!!opening" @click="showHistory()">
         <HistoryOutlined /> 诊断历史
@@ -141,33 +155,34 @@ async function review(id: number) {
 
 <style scoped>
 /* 保留辅助区高度，加载快照、输入和清空时不移动光标所在的输入框。 */
-.home-tools { min-height:148px; min-width:0; }
+.home-tools { min-height:132px; min-width:0; }
 @media (max-height:540px) { .home-tools { min-height:0; } }
-.shortcuts { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; }
-.shortcuts :deep(.ant-btn) { background: transparent; color: var(--text-secondary); height: 32px; border-radius: 16px; padding-inline: 12px; font-size: 13px; }
+.shortcuts { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; }
+.shortcuts :deep(.ant-btn) { background: var(--surface); border-color: var(--border); color: var(--text-secondary); height: 28px; border-radius: 7px; padding-inline: 11px; font-size: 12px; }
+.shortcuts :deep(.ant-btn:hover:not(:disabled)) { color: var(--text-primary); border-color: var(--border-strong); background: var(--surface-hover); }
 .shortcuts :deep(.ant-btn:disabled) { opacity: .5; }
-.note { font-size: 12px; font-weight: 400; color: var(--text-secondary); margin: 22px 0 9px; text-align: center; }
-.alarms button { display: flex; align-items: center; gap: 8px; border-radius: 10px; border: 1px solid var(--border); padding: 8px 13px;
-  background: var(--surface); color: var(--text-primary); cursor: pointer; text-align: left; }
-.recent { width:min(100%, 400px); margin:20px auto 0; }
+.note { font-size: 12px; font-weight: 400; color: var(--text-secondary); margin: 16px 0 8px; text-align: center; }
+.alarms button { display: flex; align-items: center; gap: 8px; border-radius: 8px; border: 1px solid var(--border); padding: 8px 12px;
+  background: var(--surface-subtle); color: var(--text-primary); cursor: pointer; text-align: left; }
+.recent { width:min(100%, 420px); margin:16px auto 0; }
 .recent-head,.recent-card small { display:flex; align-items:center; justify-content:space-between; gap:12px; }
-.recent-head { margin-bottom:6px; color:var(--text-muted); font-size:12px; }
-.recent-head button { color:var(--text-secondary); background:none; padding:2px 0; border:0; cursor:pointer; }
-.recent-head button:enabled:hover { color:var(--text-primary); text-decoration:underline; }
-.recent-card { display:block; width:100%; padding:11px 14px; border:1px solid var(--border); border-radius:8px;
-  text-align:left; color:var(--text-primary); background:var(--surface); cursor:pointer; }
-.recent-card:enabled:hover { background:var(--surface-hover); border-color:var(--border-strong); }
+.recent-head { margin-bottom:6px; color:var(--text-muted); font-size:11.5px; }
+.recent-head button { color:var(--text-secondary); background:none; padding:2px 0; border:0; cursor:pointer; font-size:11.5px; }
+.recent-head button:enabled:hover { color:var(--accent); }
+.recent-card { display:block; width:100%; padding:10px 13px; border:1px solid var(--border); border-radius:9px;
+  text-align:left; color:var(--text-primary); background:var(--surface); cursor:pointer; transition:border-color 140ms ease, background 140ms ease; }
+.recent-card:enabled:hover { background:var(--surface-subtle); border-color:var(--border-strong); }
 .recent-card small { margin-top:4px; color:var(--text-muted); }
 .recent-card small span { min-width:0; overflow:hidden; text-overflow:ellipsis; }
 .recent-card time { flex:none; }
 .alarms button:hover { background: var(--surface-hover); }
 strong, small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-strong { font-size: 13px; font-weight: 500; line-height: 20px; }
-small { font-size: 12px; color: var(--text-secondary); line-height: 17px; }
+strong { font-size: 12.5px; font-weight: 500; line-height: 19px; }
+small { font-size: 11.5px; color: var(--text-secondary); line-height: 16px; }
 .alarms { max-height: 60dvh; overflow-y: auto; }
 .alarms button { width: 100%; align-items: start; flex-direction: column; gap: 3px; margin-bottom: 6px; }
 @media (max-width: 530px) {
   .shortcuts { gap: 6px; }
-  .shortcuts :deep(.ant-btn) { font-size: 12px; padding-inline: 9px; }
+  .shortcuts :deep(.ant-btn) { font-size: 11.5px; padding-inline: 9px; }
 }
 </style>

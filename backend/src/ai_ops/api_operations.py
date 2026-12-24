@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 
-from ai_ops.application import business, dashboard, patrol
+from ai_ops.application import InvalidInput, business, dashboard, patrol
 from ai_ops.application import observations as obs
 from ai_ops.platforms import Platform
 from ai_ops.store import observations as repo
@@ -29,10 +29,30 @@ def sample(platform: Platform, request: Request):
 def events(
     platform: Platform,
     request: Request,
-    group: str = Query(pattern="^[a-f0-9]{64}$"),
+    group: str | None = Query(None, pattern="^[a-f0-9]{64}$"),
     offset: int = Query(ge=0, default=0),
+    service: str | None = Query(None, min_length=1, max_length=128),
 ):
-    return repo.events(request.state.scope[1], obs.now().date(), group, offset)
+    if not group and not service:
+        raise InvalidInput("请选择服务或异常分组")
+    return repo.events(request.state.scope[1], obs.now().date(), group, offset, service)
+
+
+class WatchTarget(BaseModel, extra="forbid"):
+    service: str = Field(min_length=1, max_length=128)
+    group_key: str = Field(default="", pattern="^([a-f0-9]{64})?$")
+    active: bool = Field(strict=True)
+
+
+@router.get("/watchlist")
+def watchlist(platform: Platform, request: Request):
+    return obs.watchlist(request.state.actor["id"], request.state.scope)
+
+
+@router.post("/watchlist")
+def set_watch(platform: Platform, body: WatchTarget, request: Request):
+    obs.set_watch(request.state.actor["id"], request.state.scope, **body.model_dump())
+    return {"ok": True}
 
 
 @router.get("/business")
