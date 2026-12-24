@@ -6,7 +6,7 @@ export const methodsOf = (text: string) => text.split(/\r?\n/).filter(line=>line
 // 按当前目录的可见版本统计，每个条目在两张图中各计一次。本地修订替代同名规则。
 export function distribution(rows: Experience[]) {
   const conditions = ['1 项','2–3 项','4 项及以上','未限定'].map((label,index)=>({
-    label, key:'scope-'+index, color:['#89ccba','#c2addf','#e3b579','#888888'][index], ids:new Set<string>(),
+    label, key:'scope-'+index, color:['#89ccba','#c2addf','#b39aff','#888888'][index], ids:new Set<string>(),
   }))
   const steps = new Map<number,Set<string>>()
   let totalSteps = 0

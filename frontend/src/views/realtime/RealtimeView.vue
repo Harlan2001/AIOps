@@ -1,9 +1,21 @@
 <script setup lang="ts">
+import { recordBrief } from './recordBrief'
+import { provideWatchlist } from '@/components/operations/useWatchlist'
+import WatchStar from '@/components/operations/WatchStar.vue'
 import LiveSamples from '@/components/operations/LiveSamples.vue'
 import { account } from '@/stores/account'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { DownOutlined, FilterOutlined, UpOutlined, EditOutlined, ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons-vue'
+import {
+  CloudDownloadOutlined,
+  DownOutlined,
+  EditOutlined,
+  FilterOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+  ThunderboltOutlined,
+  UpOutlined,
+} from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
 
 import OverflowText from './OverflowText.vue'
@@ -20,7 +32,12 @@ import ResultCard from '@/components/ResultCard.vue'
 import ResponsiveDrawer from '@/components/ResponsiveDrawer.vue'
 import StateBlock from '@/components/StateBlock.vue'
 import StatusTag from '@/components/StatusTag.vue'
-import { SOURCE_LABELS, REALTIME_SOURCE_LABELS, logSourcesForPlatform, realtimeSourceLabelsForPlatform } from '@/constants/sources'
+import {
+  SOURCE_LABELS,
+  REALTIME_SOURCE_LABELS,
+  logSourcesForPlatform,
+  realtimeSourceLabelsForPlatform,
+} from '@/constants/sources'
 import { usePlatformStore } from '@/stores/platform'
 import { formatBusinessDate, formatConfidence, formatDateTime, parseDiagnosisResult } from '@/utils/diagnosis'
 import { ruleTypeLabel } from '@/utils/label'
@@ -34,9 +51,15 @@ const REFRESH_INTERVAL = 10000
 const route = useRoute()
 const router = useRouter()
 const platform = usePlatformStore()
+const liveSamplesRef = ref<InstanceType<typeof LiveSamples>>()
+const sampleState = reactive({ checked: '', busy: false, collecting: false })
+
+const following = computed(() => route.query.tab === 'following')
+const { snapshot: watchSnapshot, reload: reloadWatchlist, pending: watchPending } = provideWatchlist()
+
 const scope = ref<'live' | 'history'>('live')
 const grouped = computed(() => route.query.group === '1')
-const selectedGroup = computed(() => grouped.value ? route.query.cluster : undefined)
+const selectedGroup = computed(() => (grouped.value ? route.query.cluster : undefined))
 const historyMode = computed(() => scope.value === 'history')
 const anomalyOnly = ref(true)
 const diagType = ref<string>()
@@ -44,31 +67,86 @@ const dates = ref<[string, string]>()
 const status = ref<'success' | 'error'>()
 const escalated = ref(false)
 const expanded = ref(false)
+
+const activeTopTab = computed<'following' | 'live' | 'history'>(() => {
+  if (following.value) return 'following'
+  return historyMode.value ? 'history' : 'live'
+})
+
+function switchTopTab(next: 'following' | 'live' | 'history') {
+  if (next === activeTopTab.value) return
+  refreshMenu.value = false
+  if (next === 'following') {
+    void router.replace({ name: 'realtime', query: { ...route.query, tab: 'following', id: undefined } })
+    return
+  }
+  const history = next === 'history'
+  void router.replace({
+    name: 'realtime',
+    query: {
+      ...route.query,
+      tab: undefined,
+      group: history ? undefined : route.query.group,
+      cluster: undefined,
+      view: history ? 'history' : historyMode.value ? 'anomaly' : route.query.view,
+      source: history !== historyMode.value ? undefined : source.value,
+      page: history !== historyMode.value ? undefined : route.query.page,
+      anomaly_only: history && historyMode.value ? route.query.anomaly_only : undefined,
+      id: undefined,
+    },
+  })
+}
+
 const { summary, summaryDay, summaryError, summaryLoading, collectionWarning, loadSummary } =
   useMonitorSummary(platform.line)
 const sessions = useConversations()
+
 const metrics = computed(() => [
-  { key: 'total', label: '今日异常', color: '#8bb8ef', value: summary.value?.total, hint: '查看今天的实时异常记录' },
-  { key: 'biz', label: '业务异常', color: '#d6b584', value: summary.value?.biz, hint: '查看今天的业务异常' },
-  { key: 'technical', label: '技术异常', color: '#86d2b3', value: summary.value?.technical, hint: '查看今天的数据库和技术日志异常' },
-  { key: 'failed', label: '诊断失败', color: '#ff9292', value: summary.value?.failed, hint: '查看今天诊断执行失败的异常' },
+  { key: 'total', label: '今日异常', color: '#ff9f43', value: summary.value?.total, hint: '查看今天的实时异常记录' },
+  { key: 'biz', label: '业务异常', color: '#78beff', value: summary.value?.biz, hint: '查看今天的业务异常' },
+  { key: 'technical', label: '技术异常', color: '#4be3b5', value: summary.value?.technical, hint: '查看今天的数据库和技术日志异常' },
+  { key: 'failed', label: '诊断失败', color: '#ff7b8e', value: summary.value?.failed, hint: '查看今天诊断执行失败的异常' },
 ].map(item => {
-  const total = summary.value?.total
-  const ratio = total && item.key !== 'total' && item.value != null ? item.value / total : undefined
-  return { ...item, ratio, note:item.key === 'total' ? formatBusinessDate(summaryDay.value) + ' · 实时采集'
-    : ratio == null ? '暂无占比' : '占今日异常 ' + (ratio * 100).toFixed(1) + '%' }
+  const totalCount = summary.value?.total
+  const ratio = totalCount && item.key !== 'total' && item.value != null ? item.value / totalCount : undefined
+  return {
+    ...item,
+    ratio,
+    note: item.key === 'total'
+      ? `${formatBusinessDate(summaryDay.value)} · 实时诊断`
+      : ratio == null ? '暂无占比' : `占今日异常 ${(ratio * 100).toFixed(1)}%`,
+  }
 }))
+
 function refresh(background = false) {
+  if (following.value) {
+    void reloadWatchlist()
+    return
+  }
+  if (account.enabled && !historyMode.value && !background) {
+    void liveSamplesRef.value?.refresh(false)
+  }
   void loadSummary()
   void load(background)
 }
+
+function collectSite() {
+  void liveSamplesRef.value?.refresh(true)
+}
+
 function showToday(key: string) {
   const day = summaryDay.value
-  void router.replace({ name: 'realtime', query: {
-    start_date: day, end_date: day, category: ['biz', 'technical'].includes(key) ? key : undefined,
-    diag_status: key === 'failed' ? 'error' : undefined,
-  } })
+  void router.replace({
+    name: 'realtime',
+    query: {
+      start_date: day,
+      end_date: day,
+      category: ['biz', 'technical'].includes(key) ? key : undefined,
+      diag_status: key === 'failed' ? 'error' : undefined,
+    },
+  })
 }
+
 const source = ref<string>()
 const diagClass = ref<string>()
 const annotFilter = ref<string>()
@@ -82,16 +160,25 @@ const lastUpdated = ref('')
 const autoRefresh = ref(true)
 // 阅读被截短的文字时不替换当前页，避免刷新打断鼠标或键盘用户。
 const readers = ref(0)
-function trackReading(active:boolean) {
+function trackReading(active: boolean) {
   readers.value += active ? 1 : -1
 }
 const refreshMenu = ref(false)
 const refreshState = computed(() => {
+  if (following.value) return '每 30 秒自动刷新已保存结果'
   if (historyMode.value) return '历史记录仅手动刷新'
   if (!autoRefresh.value) return '自动刷新已关闭'
   if (readers.value || cluster.value || page.value > 1 || detailOpen.value || annotModalOpen.value) return '自动刷新已暂停'
   return errorMsg.value ? '暂不可用 · 每分钟重试' : '每 10 秒自动刷新'
 })
+
+const headerSyncLabel = computed(() => {
+  if (following.value) return sampleState.checked ? `${sampleState.checked} 采集 · 自动` : '等待采集'
+  if (historyMode.value) return lastUpdated.value ? `${lastUpdated.value} 更新` : '历史查询'
+  if (account.enabled && sampleState.checked) return `${sampleState.checked} 采样 · 自动`
+  return lastUpdated.value ? `${lastUpdated.value} 更新 · 自动` : '尚未更新'
+})
+
 let timer: ReturnType<typeof setInterval> | null = null
 let retryAfter = 0
 let listGeneration = 0
@@ -116,8 +203,10 @@ const annotOptions = [
   { value: 'wrong', label: '已标错误' },
 ]
 const extraCount = computed(() => [diagType.value, status.value, annotFilter.value, escalated.value].filter(Boolean).length)
-const hasFilters = computed(() => Boolean(historyMode.value || source.value || diagClass.value || dates.value || extraCount.value || !anomalyOnly.value))
-const emptyDescription = computed(() => hasFilters.value ? '没有符合筛选条件的记录' : '当前平台暂无实时异常')
+const hasFilters = computed(() =>
+  Boolean(historyMode.value || source.value || diagClass.value || dates.value || extraCount.value || !anomalyOnly.value),
+)
+const emptyDescription = computed(() => (hasFilters.value ? '没有符合筛选条件的记录' : '当前平台暂无实时异常'))
 
 const detailOpen = ref(false)
 const detail = ref<DiagLogItem | null>(null)
@@ -131,6 +220,7 @@ const parsedResult = computed(() => {
   return result && typeof result.source === 'string' && (result.rule_res || result.answer) ? result : null
 })
 const rawText = computed(() => parsedResult.value?.text || detail.value?.error_text || '')
+
 async function copyLog() {
   try {
     await writeClipboard(rawText.value)
@@ -140,25 +230,33 @@ async function copyLog() {
   }
 }
 
-function recordSummary(item: DiagLogItem) {
-  const primary = (item.error_text || item.root_cause || '').trim()
-  const root = item.root_cause?.trim()
-  if (root && root !== primary) return root
-  const type = item.diag_type ? ruleTypeLabel(item.diag_type, rules.value) : ''
-  return primary && type !== primary ? type : ''
-}
+const displayRows = computed(() =>
+  (cluster.value?.records ?? items.value).map(item => ({
+    item,
+    brief: recordBrief(item.error_text, item.root_cause, ruleTypeLabel(item.diag_type, rules.value)),
+  })),
+)
+
 function enterConversation(restart = false) {
   const row = detail.value
   if (!row || !rawText.value) return
   const snapshot = parsedResult.value
-  sessions.openRecord(row.id, rawText.value, row.business_date || undefined,
-    !restart && snapshot ? { ...snapshot, text: rawText.value, ldate: snapshot.ldate || row.business_date || '' } : undefined)
-  void router.push({ name: 'diagnose', state: {
-    originLabel:historyMode.value ? '诊断历史' : '实时监控', originPlatform:platform.platform, originThread:sessions.current.id,
-  } })
+  sessions.openRecord(
+    row.id,
+    rawText.value,
+    row.business_date || undefined,
+    !restart && snapshot ? { ...snapshot, text: rawText.value, ldate: snapshot.ldate || row.business_date || '' } : undefined,
+  )
+  void router.push({
+    name: 'diagnose',
+    state: {
+      originLabel: historyMode.value ? '诊断历史' : '实时监控',
+      originPlatform: platform.platform,
+      originThread: sessions.current.id,
+    },
+  })
 }
 
-// 人工标注（原先只在历史诊断页提供，迁移到实时监控后保留在详情与列表中）。
 const annotModalOpen = ref(false)
 const annotTarget = ref<DiagLogItem | null>(null)
 const annotStatus = ref<'correct' | 'wrong'>('correct')
@@ -181,7 +279,7 @@ const {
 
 function readQuery() {
   const q = route.query
-  const field = (key: string) => typeof q[key] === 'string' && q[key] ? q[key] as string : undefined
+  const field = (key: string) => (typeof q[key] === 'string' && q[key] ? (q[key] as string) : undefined)
   scope.value = q.view === 'history' ? 'history' : 'live'
   anomalyOnly.value = historyMode.value ? q.anomaly_only === 'true' : q.view !== 'all'
   status.value = q.diag_status === 'error' || q.diag_status === 'success' ? q.diag_status : undefined
@@ -199,47 +297,70 @@ function readQuery() {
 }
 
 function syncQuery() {
-  void router.replace({ name: 'realtime', query: {
-    group: grouped.value ? '1' : undefined,
-    view: historyMode.value ? 'history' : anomalyOnly.value ? 'anomaly' : 'all',
-    source: source.value, category: diagClass.value, diag_type: diagType.value,
-    diag_status: status.value, escalated: escalated.value ? 'true' : undefined,
-    annot_status: annotFilter.value, start_date: dates.value?.[0], end_date: dates.value?.[1],
-    anomaly_only: historyMode.value && anomalyOnly.value ? 'true' : undefined,
-    page: page.value > 1 ? String(page.value) : undefined,
-  } })
+  void router.replace({
+    name: 'realtime',
+    query: {
+      group: grouped.value ? '1' : undefined,
+      view: historyMode.value ? 'history' : anomalyOnly.value ? 'anomaly' : 'all',
+      source: source.value,
+      category: diagClass.value,
+      diag_type: diagType.value,
+      diag_status: status.value,
+      escalated: escalated.value ? 'true' : undefined,
+      annot_status: annotFilter.value,
+      start_date: dates.value?.[0],
+      end_date: dates.value?.[1],
+      anomaly_only: historyMode.value && anomalyOnly.value ? 'true' : undefined,
+      page: page.value > 1 ? String(page.value) : undefined,
+    },
+  })
 }
 
-// 详情链接的开关不重新拉取列表，保留分页、筛选和滚动位置。
 const filterKey = computed(() => {
   const query = { ...route.query }
   delete query.id
+  delete query.tab
   delete query.cluster
   delete query.group
   return JSON.stringify(query)
 })
-watch(filterKey, () => {
-  if (route.name !== 'realtime') return
-  readQuery()
-  items.value = []
-  total.value = 0
-  lastUpdated.value = ''
-  void load(false)
-}, { immediate: true })
 
-watch(() => route.query.id, value => {
+watch(
+  filterKey,
+  () => {
+    if (route.name !== 'realtime') return
+    readQuery()
+    items.value = []
+    total.value = 0
+    lastUpdated.value = ''
+    if (!following.value) void load(false)
+  },
+  { immediate: true },
+)
+
+watch(following, personal => {
   if (route.name !== 'realtime') return
-  const id = Number(value)
-  if (Number.isSafeInteger(id) && id > 0) {
-    detailOpen.value = true
-    void loadDetail(id)
-  } else if (detailOpen.value) {
-    closeDetail()
-  }
-}, { immediate: true })
+  if (personal) void reloadWatchlist()
+  else refresh()
+})
+
+watch(
+  () => route.query.id,
+  value => {
+    if (route.name !== 'realtime') return
+    const id = Number(value)
+    if (Number.isSafeInteger(id) && id > 0) {
+      detailOpen.value = true
+      void loadDetail(id)
+    } else if (detailOpen.value) {
+      closeDetail()
+    }
+  },
+  { immediate: true },
+)
 
 onMounted(() => {
-  void loadSummary()
+  if (!following.value) void loadSummary()
   void loadRules()
   startTimer()
 })
@@ -248,7 +369,6 @@ async function loadRules() {
   try {
     rules.value = (await getRules(platform.platform)).rules
   } catch {
-    // 类型标题不可用时回退为 id，不阻塞实时监控主流程。
     rules.value = []
   }
 }
@@ -271,10 +391,17 @@ async function load(background = false) {
       PAGE_SIZE,
       anomalyOnly.value,
       {
-        source: source.value, category: diagClass.value, diag_status: status.value,
-        escalated: escalated.value || undefined, missing_type: diagType.value === '__missing__',
-        annot_status: annotFilter.value, line: platform.line,
-        history: historyMode.value, diag_type: diagType.value === '__missing__' ? undefined : diagType.value, start_date: dates.value?.[0], end_date: dates.value?.[1],
+        source: source.value,
+        category: diagClass.value,
+        diag_status: status.value,
+        escalated: escalated.value || undefined,
+        missing_type: diagType.value === '__missing__',
+        annot_status: annotFilter.value,
+        line: platform.line,
+        history: historyMode.value,
+        diag_type: diagType.value === '__missing__' ? undefined : diagType.value,
+        start_date: dates.value?.[0],
+        end_date: dates.value?.[1],
       },
     )
     if (requestGeneration !== listGeneration) return
@@ -290,7 +417,6 @@ async function load(background = false) {
     lastUpdated.value = new Date().toLocaleTimeString('zh-CN', { hour12: false })
   } catch (error) {
     if (requestGeneration !== listGeneration) return
-    // 自动重试降低频率，手动刷新和筛选仍然立即生效。
     retryAfter = Date.now() + 60000
     errorMsg.value = monitoringError(error, error instanceof ApiError ? error.message : '加载异常，请稍后重试')
   } finally {
@@ -304,7 +430,21 @@ async function load(background = false) {
 function startTimer() {
   stopTimer()
   timer = setInterval(() => {
-    if (!historyMode.value && !readers.value && !cluster.value && !detailOpen.value && !annotModalOpen.value && autoRefresh.value && page.value === 1 && !loading.value && !document.hidden && Date.now() >= retryAfter) refresh(true)
+    if (
+      !following.value &&
+      !historyMode.value &&
+      !readers.value &&
+      !cluster.value &&
+      !detailOpen.value &&
+      !annotModalOpen.value &&
+      autoRefresh.value &&
+      page.value === 1 &&
+      !loading.value &&
+      !document.hidden &&
+      Date.now() >= retryAfter
+    ) {
+      refresh(true)
+    }
   }, REFRESH_INTERVAL)
 }
 
@@ -326,45 +466,51 @@ function onFilterChange() {
   syncQuery()
 }
 
-function changeScope(next: 'live' | 'groups' | 'history') {
-  const history = next === 'history'
-  void router.replace({ name:'realtime', query:{
-    ...route.query, group:next === 'groups' ? '1' : undefined, cluster:undefined,
-    view:history ? 'history' : historyMode.value ? 'anomaly' : route.query.view,
-    source:history !== historyMode.value ? undefined : source.value,
-    page:history !== historyMode.value ? undefined : route.query.page,
-    anomaly_only:history && historyMode.value ? route.query.anomaly_only : undefined,
-  } })
+function toggleGrouped(enable: boolean) {
+  void router.replace({
+    name: 'realtime',
+    query: { ...route.query, group: enable ? '1' : undefined, cluster: undefined },
+  })
 }
+
 function openBatch() {
   const day = dates.value && dates.value[0] === dates.value[1] ? dates.value[0] : undefined
-  void router.push({ name:'batch', query:{ date:day, source:source.value },
-    state:{ originLabel:'诊断历史', originPlatform:platform.platform } })
+  void router.push({
+    name: 'batch',
+    query: { date: day, source: source.value },
+    state: { originLabel: '诊断历史', originPlatform: platform.platform },
+  })
 }
-// 只有当前页的明细，不能推断全量频次。未识别类型的记录各自保留。
+
 const groups = computed(() => {
   const map = new Map<string, DiagLogItem[]>()
   for (const item of items.value) {
-    const key = item.source && item.diag_type ? JSON.stringify([item.source,item.diag_type]) : String(item.id)
+    const key = item.source && item.diag_type ? JSON.stringify([item.source, item.diag_type]) : String(item.id)
     const records = map.get(key) ?? []
     records.push(item)
     map.set(key, records)
   }
   return Array.from(map.values(), records => {
     const times = records.map(r => r.created_at).filter((t): t is string => !!t).sort()
-    return { records, first:times[0], last:times[times.length - 1], id:String(records[0].id) }
-  }).sort((a,b) => b.records.length - a.records.length)
+    return { records, first: times[0], last: times[times.length - 1], id: String(records[0].id) }
+  }).sort((a, b) => b.records.length - a.records.length)
 })
+
 const cluster = computed(() => groups.value.find(g => g.id === selectedGroup.value))
-function chooseGroup(cluster?: string) {
-  void router.replace({ name:'realtime', query:{ ...route.query, cluster } })
+
+function chooseGroup(clusterId?: string) {
+  void router.replace({ name: 'realtime', query: { ...route.query, cluster: clusterId } })
 }
 
 function resetFilters() {
   expanded.value = false
-  void router.replace({ name: 'realtime', query: {
-    view:historyMode.value ? 'history' : undefined, group:grouped.value ? '1' : undefined,
-  } })
+  void router.replace({
+    name: 'realtime',
+    query: {
+      view: historyMode.value ? 'history' : undefined,
+      group: grouped.value ? '1' : undefined,
+    },
+  })
 }
 
 function changePage(nextPage: number) {
@@ -429,7 +575,7 @@ async function submitAnnot() {
     await annotateDiagnosis(target.id, changes, platform.platform)
     message.success('标注已保存')
     annotModalOpen.value = false
-    items.value = items.value.map((item) => item.id === target.id ? { ...item, ...changes } : item)
+    items.value = items.value.map(item => (item.id === target.id ? { ...item, ...changes } : item))
     if (detail.value?.id === target.id) detail.value = { ...detail.value, ...changes }
     void load(true)
   } catch (error) {
@@ -466,13 +612,20 @@ function scrollToLlm() {
   <div class="page-shell monitor-view">
     <PageHeader title="实时监控">
       <template #extra>
-        <span class="sync-time">{{ lastUpdated ? lastUpdated + ' 更新' : '尚未更新' }}</span>
+        <span class="sync-time">{{ headerSyncLabel }}</span>
+        <!-- 全页唯一刷新控制位 -->
         <div class="refresh-control" role="group" aria-label="刷新控制" @keydown.esc="refreshMenu = false">
-          <button type="button" class="monitor-refresh" :disabled="loading || summaryLoading"
-            aria-label="刷新实时监控" :title="lastUpdated ? '立即刷新 · 上次更新 ' + lastUpdated : '立即刷新'" @click="refresh()">
-            <ReloadOutlined :spin="loading && !backgroundLoading" /> 刷新
+          <button
+            type="button"
+            class="monitor-refresh"
+            :disabled="loading || summaryLoading || watchPending || (sampleState.busy && !sampleState.collecting)"
+            aria-label="刷新实时监控"
+            :title="refreshState"
+            @click="refresh()"
+          >
+            <ReloadOutlined :spin="(loading && !backgroundLoading) || watchPending" />
           </button>
-          <a-popover v-model:open="refreshMenu" trigger="click" placement="bottomRight">
+          <a-popover v-if="!following" v-model:open="refreshMenu" trigger="click" placement="bottomRight">
             <template #content>
               <div class="refresh-popover" @keydown.esc="refreshMenu = false">
                 <div v-if="!historyMode">
@@ -483,118 +636,306 @@ function scrollToLlm() {
                 <small>{{ lastUpdated ? '上次更新 ' + lastUpdated : '尚未更新' }}</small>
               </div>
             </template>
-            <button type="button" class="refresh-settings" :aria-expanded="refreshMenu" :aria-label="'刷新设置，' + refreshState" :title="refreshState">
-              <i v-if="!historyMode" :class="{ active:autoRefresh && page === 1 && !cluster && !readers, paused:autoRefresh && (page > 1 || cluster || readers > 0) }"></i>
+            <button
+              type="button"
+              class="refresh-settings"
+              :aria-expanded="refreshMenu"
+              :aria-label="'刷新设置，' + refreshState"
+              :title="refreshState"
+            >
+              <i
+                v-if="!historyMode"
+                :class="{
+                  active: autoRefresh && page === 1 && !cluster && !readers,
+                  paused: autoRefresh && (page > 1 || !!cluster || readers > 0),
+                }"
+              />
               <DownOutlined />
             </button>
           </a-popover>
         </div>
+
+        <a-button
+          v-if="account.enabled && !historyMode"
+          type="primary"
+          size="small"
+          :loading="sampleState.busy && sampleState.collecting"
+          @click="collectSite"
+        >
+          <CloudDownloadOutlined />只读采集
+        </a-button>
+
+        <a-button
+          v-if="historyMode && platform.current.features.includes('batch')"
+          size="small"
+          @click="openBatch"
+        >
+          按来源批量回放
+        </a-button>
       </template>
     </PageHeader>
-    <LiveSamples v-if="account.enabled && !historyMode" />
-    <MonitorMetrics :metrics="metrics" :loading="summaryLoading && !summary" @select="showToday" />
-    <a-alert v-if="summaryError && summaryError !== errorMsg" class="list-alert" type="warning" show-icon
-      :message="summary ? summaryError + '，仍显示上次数据' : summaryError">
-      <template #action><a-button size="small" @click="loadSummary">重试</a-button></template>
-    </a-alert>
-    <a-alert v-else-if="collectionWarning" class="list-alert" type="warning" show-icon :message="collectionWarning" />
-    <p v-else-if="summary?.total === 0" class="scope-note">
-      今日尚无实时异常记录。<template v-if="!hasFilters && page === 1 && items[0]?.business_date">最近一条异常的业务日期为 {{ formatBusinessDate(items[0].business_date) }}。</template>
-    </p>
-    <nav class="view-tabs" aria-label="记录视图">
-      <button :aria-pressed="!historyMode && !grouped" @click="changeScope('live')">实时记录</button>
-      <button :aria-pressed="grouped" @click="changeScope('groups')">同类统计</button>
-      <button :aria-pressed="historyMode" @click="changeScope('history')">诊断历史</button>
-      <small v-if="!historyMode" class="sync-time">{{ refreshState }}</small>
-      <a-button v-if="historyMode && platform.current.features.includes('batch')" type="primary" @click="openBatch">按来源批量回放</a-button>
-    </nav>
-    <section class="monitor-panel">
-      <div class="panel-title">
-        <h2>{{ grouped ? '本页统计' : '符合条件' }} <small>{{ loading && !items.length || errorMsg && !items.length ? '—' : (grouped ? items.length : total).toLocaleString() + ' 条' }}</small></h2>
-        <div class="filter-shortcuts">
-          <button :aria-pressed="dates?.[0] === summaryDay && dates?.[1] === summaryDay" @click="dates = [summaryDay,summaryDay]; onFilterChange()">今日</button>
-          <a-checkbox v-model:checked="anomalyOnly" @change="onFilterChange">仅看异常</a-checkbox>
-        </div>
-      </div>
-      <div class="filter-row">
-        <a-select v-model:value="source" allow-clear show-search option-filter-prop="label" :options="sourceOptions"
-          placeholder="全部来源" aria-label="来源" @change="onFilterChange" />
-        <a-select v-model:value="diagClass" allow-clear :options="categories" placeholder="全部分类" aria-label="异常分类" @change="onFilterChange" />
-        <a-range-picker v-model:value="dates" popup-class-name="monitor-calendar" value-format="YYYYMMDD" format="YYYY-MM-DD"
-          :placeholder="['起始业务日期','结束业务日期']" @change="onFilterChange" />
-        <div class="filter-buttons">
-          <a-button type="text" :aria-expanded="expanded" @click="expanded = !expanded">
-            <FilterOutlined />更多{{ extraCount ? ' (' + extraCount + ')' : '' }}<UpOutlined v-if="expanded"/><DownOutlined v-else/>
-          </a-button>
-          <a-button v-if="hasFilters" type="text" @click="resetFilters">重置</a-button>
-        </div>
-      </div>
-      <div v-if="expanded" class="filter-row secondary">
-        <a-select v-model:value="diagType" allow-clear show-search option-filter-prop="label" :options="ruleOptions"
-          placeholder="全部诊断类型" aria-label="诊断类型" @change="onFilterChange" />
-        <a-select v-model:value="status" allow-clear :options="[{value:'success',label:'诊断完成'},{value:'error',label:'诊断失败'}]"
-          placeholder="全部诊断状态" aria-label="诊断状态" @change="onFilterChange" />
-        <a-select v-model:value="annotFilter" allow-clear :options="annotOptions" placeholder="全部标注状态" aria-label="标注状态" @change="onFilterChange" />
-        <a-checkbox v-model:checked="escalated" @change="onFilterChange">仅模型升级</a-checkbox>
-      </div>
-      <p v-if="historyMode" class="scope-note">包含当前平台的实时采集、手动诊断{{ platform.isIquant ? '' : '和批量回放' }}，按业务日期查询。</p>
-      <p v-else-if="page > 1 && autoRefresh" class="scope-note">翻页时暂停自动刷新，返回第一页后恢复。</p>
-      <a-alert v-if="errorMsg && items.length" type="warning" show-icon :message="errorMsg + '，仍显示上次成功获取的记录'" class="list-alert" />
-      <StateBlock v-if="loading && !items.length && !errorMsg" loading :loading-rows="6" />
-      <StateBlock v-else-if="errorMsg && !items.length" :error-title="summaryError === errorMsg ? '今日统计与诊断列表暂不可用' : '暂时无法加载列表'" :error="errorMsg" @retry="refresh()" />
-      <a-empty v-else-if="!items.length" :description="emptyDescription">
-        <a-button v-if="hasFilters" @click="resetFilters">清除筛选</a-button>
-      </a-empty>
-      <template v-else>
-        <template v-if="grouped && !cluster">
-          <p class="scope-note">按本页来源与诊断类型分组，各条记录保留独立结论。</p>
-          <div class="group-list">
-            <div class="group-row column-labels"><span>诊断类型</span><span>来源</span><span>记录数</span><span>首次记录</span><span>最近记录</span><span>操作</span></div>
-            <div v-for="group in groups" :key="group.id" class="group-row">
-              <OverflowText :text="ruleTypeLabel(group.records[0].diag_type, rules) || '未识别类型'" @reading="trackReading" @keydown.enter="chooseGroup(group.id)" />
-              <OverflowText :text="sourceLabel(group.records[0].source)" @reading="trackReading" @keydown.enter="chooseGroup(group.id)" />
-              <span>{{ group.records.length }} 条</span>
-              <span class="group-time"><small>首次 </small>{{ formatDateTime(group.first) }}</span>
-              <span class="group-time"><small>最近 </small>{{ formatDateTime(group.last) }}</span>
-              <button @click="chooseGroup(group.id)">查看明细</button>
-            </div>
-          </div>
-          <p v-if="groups.length" class="group-insight">本页 {{ groups.length }} 组，共 {{ items.length }} 条。{{ ruleTypeLabel(groups[0].records[0].diag_type, rules) || "未识别类型" }} 组有 {{ groups[0].records.length }} 条，占本页 {{ (groups[0].records.length / items.length * 100).toFixed(1) }}%。</p>
-        </template>
-        <template v-else>
-          <a-button v-if="cluster" size="small" @click="chooseGroup()">返回同类统计</a-button>
-          <div class="record-list">
-            <div class="record-row column-labels" aria-hidden="true">
-              <span>诊断时间</span><span>来源</span><span>报错 / 诊断摘要</span><span>分类</span><span>操作</span>
-            </div>
-            <article v-for="item in cluster?.records ?? items" :key="item.id" class="record-row record" @click="openDetail(item)">
-              <div class="time"><strong>{{ formatDateTime(item.created_at).split(' ').pop() }}</strong>
-                <small :title="'业务日期 ' + formatBusinessDate(item.business_date)">{{ formatDateTime(item.created_at).split(' ')[0] }}</small></div>
-              <div class="origin"><strong><OverflowText :text="sourceLabel(item.source)" @reading="trackReading" @keydown.enter="openDetail(item)" /></strong>
-                <small>{{ triggerLabels[item.trigger_type] || item.trigger_type }}</small></div>
-              <div class="summary">
-                <strong><OverflowText :text="item.error_text || item.root_cause || ruleTypeLabel(item.diag_type, rules)"
-                  @reading="trackReading" @keydown.enter="openDetail(item)" /></strong>
-                <small v-if="recordSummary(item)"><OverflowText :text="recordSummary(item)"
-                  @reading="trackReading" @keydown.enter="openDetail(item)" /></small>
-              </div>
-              <div class="kind">
-                <span :class="recordCategory(item)">{{ categoryLabel(recordCategory(item)) }}</span>
-                <small v-if="item.diag_status === 'error'" class="failure">诊断失败</small>
-              </div>
-              <div class="actions">
-                <button type="button" @click.stop="openDetail(item)">详情</button>
-                <button type="button" @click.stop="openAnnot(item)">{{ item.annot_status ? '已标注' : '标注' }}</button>
-              </div>
-            </article>
-          </div>
-        </template>
-        <a-pagination v-if="!cluster && total > PAGE_SIZE" :current="page" :total="total" :page-size="PAGE_SIZE"
-          :show-size-changer="false" show-less-items size="small" @change="changePage" />
-      </template>
-    </section>
 
-    <ResponsiveDrawer :open="detailOpen" title="诊断详情" :width="810" @close="closeDetail">
+    <!-- 单排 3 Tab，彻底取消双排 Tab 叠罗汉 -->
+    <nav class="view-tabs monitor-tabs" aria-label="监控范围">
+      <button :aria-pressed="activeTopTab === 'following'" @click="switchTopTab('following')">
+        我的关注<span v-if="watchSnapshot?.items.length" class="tab-badge">{{ watchSnapshot.items.length }}</span>
+      </button>
+      <button :aria-pressed="activeTopTab === 'live'" @click="switchTopTab('live')">异常监控</button>
+      <button :aria-pressed="activeTopTab === 'history'" @click="switchTopTab('history')">诊断历史</button>
+
+      <a-button
+        v-if="following && account.enabled"
+        size="small"
+        class="tab-right-btn"
+        :disabled="!watchSnapshot"
+        @click="liveSamplesRef?.openAddWatch('service')"
+      >
+        <PlusOutlined />添加关注
+      </a-button>
+    </nav>
+
+    <LiveSamples
+      v-if="account.enabled && (!historyMode || following)"
+      ref="liveSamplesRef"
+      :following="following"
+      @state="s => Object.assign(sampleState, s)"
+    />
+
+    <div v-else-if="following" class="surface-card offline-watch-tip">
+      请在已登录的工作台中使用个人关注。离线模式不保存关注列表。
+    </div>
+
+    <template v-if="!following">
+      <MonitorMetrics v-if="!historyMode" :metrics="metrics" :loading="summaryLoading && !summary" @select="showToday" />
+
+      <a-alert
+        v-if="summaryError && summaryError !== errorMsg"
+        class="list-alert"
+        type="warning"
+        show-icon
+        :message="summary ? summaryError + '，仍显示上次数据' : summaryError"
+      >
+        <template #action><a-button size="small" @click="loadSummary">重试</a-button></template>
+      </a-alert>
+      <a-alert v-else-if="collectionWarning" class="list-alert" type="warning" show-icon :message="collectionWarning" />
+
+      <section class="monitor-panel">
+        <div class="panel-title">
+          <div class="panel-heading">
+            <h2>
+              {{ historyMode ? '诊断历史记录' : grouped ? '本页同类统计' : '实时诊断明细' }}
+              <small>{{ (loading && !items.length) || (errorMsg && !items.length) ? '—' : `共 ${(grouped ? items.length : total).toLocaleString()} 条` }}</small>
+            </h2>
+            <div v-if="!historyMode" class="seg-pills" aria-label="列表展示方式">
+              <button type="button" :aria-pressed="!grouped" @click="toggleGrouped(false)">明细列表</button>
+              <button type="button" :aria-pressed="grouped" @click="toggleGrouped(true)">同类统计</button>
+            </div>
+          </div>
+
+          <div class="filter-shortcuts">
+            <button
+              type="button"
+              :aria-pressed="dates?.[0] === summaryDay && dates?.[1] === summaryDay"
+              @click="dates = [summaryDay, summaryDay]; onFilterChange()"
+            >
+              今日
+            </button>
+            <a-checkbox v-model:checked="anomalyOnly" @change="onFilterChange">仅看异常</a-checkbox>
+          </div>
+        </div>
+
+        <div class="filter-row">
+          <a-select
+            v-model:value="source"
+            allow-clear
+            show-search
+            option-filter-prop="label"
+            :options="sourceOptions"
+            placeholder="全部来源"
+            aria-label="来源"
+            @change="onFilterChange"
+          />
+          <a-select
+            v-model:value="diagClass"
+            allow-clear
+            :options="categories"
+            placeholder="全部分类"
+            aria-label="异常分类"
+            @change="onFilterChange"
+          />
+          <a-range-picker
+            v-model:value="dates"
+            popup-class-name="monitor-calendar"
+            value-format="YYYYMMDD"
+            format="YYYY-MM-DD"
+            :placeholder="['起始业务日期', '结束业务日期']"
+            @change="onFilterChange"
+          />
+          <div class="filter-buttons">
+            <a-button type="text" size="small" :aria-expanded="expanded" @click="expanded = !expanded">
+              <FilterOutlined />更多筛选{{ extraCount ? ` (${extraCount})` : '' }}<UpOutlined v-if="expanded" /><DownOutlined v-else />
+            </a-button>
+            <a-button v-if="hasFilters" type="text" size="small" @click="resetFilters">重置</a-button>
+          </div>
+        </div>
+
+        <div v-if="expanded" class="filter-row secondary">
+          <a-select
+            v-model:value="diagType"
+            allow-clear
+            show-search
+            option-filter-prop="label"
+            :options="ruleOptions"
+            placeholder="全部诊断类型"
+            aria-label="诊断类型"
+            @change="onFilterChange"
+          />
+          <a-select
+            v-model:value="status"
+            allow-clear
+            :options="[{ value: 'success', label: '诊断完成' }, { value: 'error', label: '诊断失败' }]"
+            placeholder="全部诊断状态"
+            aria-label="诊断状态"
+            @change="onFilterChange"
+          />
+          <a-select
+            v-model:value="annotFilter"
+            allow-clear
+            :options="annotOptions"
+            placeholder="全部标注状态"
+            aria-label="标注状态"
+            @change="onFilterChange"
+          />
+          <a-checkbox v-model:checked="escalated" @change="onFilterChange">仅模型升级</a-checkbox>
+        </div>
+
+        <p v-if="historyMode" class="scope-note">包含当前平台的实时采集、手动诊断{{ platform.isIquant ? '' : '和批量回放' }}，按业务日期查询。</p>
+        <p v-else-if="page > 1 && autoRefresh" class="scope-note">翻页时暂停自动刷新，返回第一页后恢复。</p>
+
+        <a-alert
+          v-if="errorMsg && items.length"
+          type="warning"
+          show-icon
+          :message="errorMsg + '，仍显示上次成功获取的记录'"
+          class="list-alert"
+        />
+
+        <StateBlock v-if="loading && !items.length && !errorMsg" loading :loading-rows="6" />
+        <StateBlock
+          v-else-if="errorMsg && !items.length"
+          :error-title="summaryError === errorMsg ? '今日统计与诊断列表暂不可用' : '暂时无法加载列表'"
+          :error="errorMsg"
+          @retry="refresh()"
+        />
+        <a-empty v-else-if="!items.length" :description="emptyDescription">
+          <a-button v-if="hasFilters" size="small" @click="resetFilters">清除筛选</a-button>
+        </a-empty>
+
+        <template v-else>
+          <template v-if="grouped && !cluster">
+            <p class="scope-note">按本页来源与诊断类型分组，各条记录保留独立结论。</p>
+            <div class="group-list">
+              <div class="group-row column-labels">
+                <span>诊断类型</span><span>来源</span><span>记录数</span><span>首次记录</span><span>最近记录</span><span>操作</span>
+              </div>
+              <div v-for="group in groups" :key="group.id" class="group-row">
+                <OverflowText
+                  :text="ruleTypeLabel(group.records[0].diag_type, rules) || '未识别类型'"
+                  @reading="trackReading"
+                  @keydown.enter="chooseGroup(group.id)"
+                />
+                <OverflowText
+                  :text="sourceLabel(group.records[0].source)"
+                  @reading="trackReading"
+                  @keydown.enter="chooseGroup(group.id)"
+                />
+                <span class="numeric-cell">{{ group.records.length }} 条</span>
+                <span class="group-time"><small>首次 </small>{{ formatDateTime(group.first) }}</span>
+                <span class="group-time"><small>最近 </small>{{ formatDateTime(group.last) }}</span>
+                <button type="button" @click="chooseGroup(group.id)">查看明细</button>
+              </div>
+            </div>
+            <p v-if="groups.length" class="group-insight">
+              本页 {{ groups.length }} 组，共 {{ items.length }} 条。{{ ruleTypeLabel(groups[0].records[0].diag_type, rules) || '未识别类型' }} 组有 {{ groups[0].records.length }} 条，占本页 {{ ((groups[0].records.length / items.length) * 100).toFixed(1) }}%。
+            </p>
+          </template>
+
+          <template v-else>
+            <a-button v-if="cluster" size="small" style="margin-bottom: 10px" @click="chooseGroup()">返回同类统计</a-button>
+            <div class="record-list">
+              <div class="record-row column-labels" aria-hidden="true">
+                <span>诊断时间</span>
+                <span>来源</span>
+                <span>服务与异常摘要</span>
+                <span>分类</span>
+                <span>标注</span>
+                <span>操作</span>
+              </div>
+              <article
+                v-for="{ item, brief } in displayRows"
+                :key="item.id"
+                class="record-row record"
+                :class="{ active: detail?.id === item.id }"
+                @click="openDetail(item)"
+              >
+                <div class="time">
+                  <strong>{{ formatDateTime(item.created_at).split(' ').pop() }}</strong>
+                  <small :title="'业务日期 ' + formatBusinessDate(item.business_date)">
+                    {{ formatDateTime(item.created_at).split(' ')[0].slice(5) }}
+                  </small>
+                </div>
+
+                <div class="origin">
+                  <strong><OverflowText :text="sourceLabel(item.source)" @reading="trackReading" @keydown.enter="openDetail(item)" /></strong>
+                  <small>{{ triggerLabels[item.trigger_type] || item.trigger_type }}</small>
+                </div>
+
+                <div class="summary" :title="[item.error_text, item.root_cause].filter(Boolean).join('\n')">
+                  <div class="headline">
+                    <WatchStar v-if="account.enabled && brief.service" :target="{ service: brief.service }" />
+                    <span v-if="brief.service" class="service cell-text">{{ brief.service }}</span>
+                    <strong class="cell-text">{{ brief.title }}</strong>
+                  </div>
+                  <small v-if="brief.note" class="cell-text">{{ brief.note }}</small>
+                </div>
+
+                <div class="kind">
+                  <span class="kind-dot-wrap" :class="recordCategory(item)">
+                    <i class="kind-dot" />{{ categoryLabel(recordCategory(item)) }}
+                  </span>
+                  <small v-if="item.escalated" class="esc-pill">模型</small>
+                  <small v-if="item.diag_status === 'error'" class="failure">失败</small>
+                </div>
+
+                <div class="annot-col">
+                  <span v-if="item.annot_status === 'correct'" class="annot-pill ok">已标正确</span>
+                  <span v-else-if="item.annot_status === 'wrong'" class="annot-pill bad">已标错误</span>
+                  <span v-else class="annot-muted">未标注</span>
+                </div>
+
+                <div class="actions">
+                  <button type="button" @click.stop="openDetail(item)">详情</button>
+                  <button type="button" @click.stop="openAnnot(item)">{{ item.annot_status ? '改标' : '标注' }}</button>
+                </div>
+              </article>
+            </div>
+          </template>
+
+          <a-pagination
+            v-if="!cluster && total > PAGE_SIZE"
+            :current="page"
+            :total="total"
+            :page-size="PAGE_SIZE"
+            :show-size-changer="false"
+            show-less-items
+            size="small"
+            @change="changePage"
+          />
+        </template>
+      </section>
+    </template>
+
+    <ResponsiveDrawer :open="detailOpen" title="诊断详情" :width="760" @close="closeDetail">
       <StateBlock v-if="detailLoading" loading :loading-rows="8" />
       <StateBlock
         v-else-if="detailError"
@@ -623,21 +964,30 @@ function scrollToLlm() {
             <div><dt>诊断路径</dt><dd>{{ detail.diag_path || '—' }}</dd></div>
             <div><dt>历史升级</dt><dd>{{ detail.escalated ? '实际升级过' : '未升级' }}</dd></div>
           </dl>
+
           <div class="annotation-summary">
             <StatusTag :status="detail.annot_status || 'unannotated'" />
             <span v-if="detail.annotator">{{ detail.annotator }}<template v-if="detail.annotated_at"> · {{ formatDateTime(detail.annotated_at) }}</template></span>
             <a-button size="small" @click="openAnnot(detail)"><EditOutlined /> {{ detail.annot_status ? '修改标注' : '添加标注' }}</a-button>
           </div>
-          <p v-if="detail.annot_status === 'wrong' && detail.correct_answer" class="correct-answer"><strong>人工正确答案：</strong>{{ detail.correct_answer }}</p>
-          <details v-if="rawText" class="raw-log">
-            <summary>原始报错</summary>
-            <pre>{{ rawText }}</pre>
-            <a-button size="small" @click="copyLog">复制原始报错</a-button>
-          </details>
+          <p v-if="detail.annot_status === 'wrong' && detail.correct_answer" class="correct-answer">
+            <strong>人工正确答案：</strong>{{ detail.correct_answer }}
+          </p>
+
           <div class="detail-actions">
-            <a-button class="mint" :disabled="!rawText" @click="enterConversation()">{{ parsedResult ? '进入诊断会话' : '带入日志诊断' }}</a-button>
-            <a-button v-if="parsedResult" :disabled="!rawText" @click="enterConversation(true)">重新诊断</a-button>
-            <a-button type="text" @click="scrollToLlm"><ThunderboltOutlined />模型分析预览</a-button>
+            <a-button type="primary" size="small" :disabled="!rawText" @click="enterConversation()">
+              {{ parsedResult ? '进入诊断会话' : '带入日志诊断' }}
+            </a-button>
+            <a-button v-if="parsedResult" size="small" :disabled="!rawText" @click="enterConversation(true)">重新诊断</a-button>
+            <a-button size="small" type="text" @click="scrollToLlm"><ThunderboltOutlined />模型分析预览</a-button>
+          </div>
+
+          <div v-if="rawText" class="raw-log-box">
+            <div class="raw-log-head">
+              <span>原始报错</span>
+              <a-button size="small" type="text" @click="copyLog">复制</a-button>
+            </div>
+            <pre>{{ rawText }}</pre>
           </div>
         </section>
 
@@ -655,7 +1005,6 @@ function scrollToLlm() {
           <dl class="report-fallback">
             <div><dt>根因摘要</dt><dd>{{ detail.root_cause || '—' }}</dd></div>
             <div><dt>置信度</dt><dd>{{ formatConfidence(detail.confidence) }}</dd></div>
-
           </dl>
         </section>
 
@@ -668,12 +1017,13 @@ function scrollToLlm() {
             <a-button
               v-if="!llmAnswer"
               type="primary"
+              size="small"
               :loading="llmLoading"
               @click="onLlmToggle(true)"
             >
               <ThunderboltOutlined /> {{ llmEnabled ? '正在分析' : '使用大模型分析' }}
             </a-button>
-            <a-button v-else @click="onLlmToggle(false)">关闭预览</a-button>
+            <a-button v-else size="small" @click="onLlmToggle(false)">关闭预览</a-button>
           </div>
           <p class="llm-description">仅在你点击后调用，可能耗时较长并消耗模型额度。结果只用于当前预览，不新增事件，也不覆盖历史诊断。</p>
           <a-alert v-if="llmNotice" type="info" show-icon :message="llmNotice" class="llm-alert" />
@@ -682,7 +1032,7 @@ function scrollToLlm() {
           <div v-if="llmAnswer" class="llm-result">
             <div class="llm-result-head">
               <h4>大模型判断</h4>
-              <a-tag color="blue">置信度 {{ formatConfidence(llmAnswer.confidence) }}</a-tag>
+              <a-tag color="orange">置信度 {{ formatConfidence(llmAnswer.confidence) }}</a-tag>
             </div>
             <p class="llm-root">{{ llmAnswer.root || '大模型未返回明确根因' }}</p>
             <ol v-if="llmAnswer.actions.length" class="llm-actions">
@@ -724,137 +1074,445 @@ function scrollToLlm() {
 </template>
 
 <style scoped>
-.monitor-panel { background:var(--surface); border-radius:8px; border:1px solid var(--border); padding:14px 16px; }
-.panel-title,.filter-buttons,.detail-actions,.actions { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
-.scope-note { font-size:13px; color:var(--text-secondary); }
-.monitor-view :deep(.page-header) { flex-direction:row; align-items:center; margin-bottom:18px; }
-.monitor-view :deep(.page-actions) { width:auto; }
-.monitor-view :deep(.page-heading h1) { margin:0; }
-.filter-shortcuts { display:flex; align-items:center; gap:14px; }
-.filter-shortcuts button { color:var(--text-secondary); border:1px solid var(--border); background:transparent; border-radius:6px; padding:3px 10px; font-size:13px; cursor:pointer; }
-.filter-shortcuts button:hover,.filter-shortcuts button[aria-pressed=true] { background:var(--surface-hover); color:var(--text-primary); }
-.group-insight { margin:14px 0 0; font-size:13px; color:var(--text-secondary); }
-.sync-time { align-self:center; margin-left:auto; font-size:12px; color:var(--text-secondary); }
-.monitor-view .refresh-control .monitor-refresh { width:auto; display:flex; gap:6px; padding:0 10px; font-size:13px; }
-@media(max-width:620px) { .sync-time { display:none; } }
-.refresh-control { display:flex; align-items:center; padding:1px 3px; border-radius:18px; background:var(--surface); border:1px solid var(--border); }
-.refresh-settings { display:flex; align-items:center; padding:0 8px 0 4px; gap:7px; height:32px; border:0; background:transparent; color:#dddddd; font-size:11px; cursor:pointer; }
-.refresh-settings i { width:6px; height:6px; border-radius:50%; background:#939393; }
-.refresh-settings .active {background:var(--monitor-green); box-shadow:0 0 7px #50efac66;}
-.refresh-settings .paused {background:#ffc369;}
-.refresh-popover { width:184px; font-size:13px; }
-.refresh-popover div { display:flex; align-items:center; justify-content:space-between; }
-.refresh-popover small {display:block; margin-top:8px; color:#c1c1c1; font-size:12px;}
-.refresh-popover :deep(.ant-switch-checked) {background:#15c981;}
-.monitor-panel :deep(.ant-checkbox-checked .ant-checkbox-inner) { background:var(--monitor-green); border-color:var(--monitor-green); }
-.monitor-panel :deep(.ant-checkbox-checked .ant-checkbox-inner::after) { border-color:#083321; }
-.mint.ant-btn:enabled { background:#f3f3f3; color:#161616; font-weight:600; border-color:transparent; box-shadow:none; }
-.mint.ant-btn:enabled:hover { background:#ddd; color:#111; }
-.panel-title { justify-content:space-between; margin-bottom:16px; }
-.panel-title h2 { font-size:15px; font-weight:600; margin:0; }
-.panel-title small { font-size:13px; font-weight:400; color:var(--text-secondary); margin-left:8px; }
-.filter-row { display:grid; grid-template-columns:minmax(130px,1.35fr) minmax(115px,.95fr) minmax(244px,1.9fr) auto; align-items:center; gap:10px; margin-bottom:16px; }
-.filter-row > * { min-width:0; }
-.filter-buttons {gap:2px;}
-.filter-buttons .ant-btn { padding-inline:6px; }
-.secondary { grid-template-columns:2fr 1fr 1fr auto; }
-.scope-note { margin-bottom:16px; }
-.list-alert { margin-bottom:14px; }
-.record-row { display:grid; align-items:center; grid-template-columns:94px minmax(118px,1fr) minmax(0,3fr) 82px 86px; gap:14px; padding:10px 12px; }
-.record-row > div { min-width:0; }
-.record { cursor:pointer; border-bottom:1px solid var(--border-soft); }
-.record:hover,.record:focus-within { background:var(--surface-subtle); }
-.column-labels { background:var(--surface-2); border-radius:9px; color:#bdbdbd; font-size:13px; padding-block:10px; }
-.record strong,.record small { display:block; line-height:20px; white-space:nowrap; }
-.record .origin small { overflow:hidden; text-overflow:ellipsis; }
-.record .actions,.record-row.column-labels span:nth-last-child(-n+2),.record .kind { text-align:center; justify-content:center; }
-.record .actions { flex-wrap:nowrap; gap:12px; white-space:nowrap; }
-.record .kind span { display:inline-block; line-height:18px; }
-.record .summary,.record .origin { min-width:0; }
-.record .summary strong { font-weight:400; }
-.record .summary small,.record .origin small,.record .time small { line-height:17px; }
-.record strong { font-weight:500; color:#fafafa; }
-.record small { margin-top:4px; font-size:12px; color:#c7c7c7; }
-.record .summary small { font-size:13px; }
-.time { font-variant-numeric:tabular-nums; }
-.kind span { font-size:12px; border-radius:6px; padding:4px 8px; color:#cccccc; background:var(--surface-hover); }
-.kind .biz { color:#ffcf8e; background:#252525; }
-.kind .technical { color:#a6c4e6; background:#252525; }
-.record .failure { color:var(--danger); }
-.actions button { padding:5px 0; color:var(--text-secondary); background:none; border:none; cursor:pointer; font-size:13px; }
-.actions button:first-child { color:var(--monitor-green); }
-.actions button:hover { text-decoration:underline; }
-.monitor-panel :deep(.ant-pagination) { display:flex; justify-content:flex-end; margin:18px 0 0; flex-wrap:wrap; }
-.detail-actions { margin-top:12px; }
-.raw-log { margin-top:14px; }
-.raw-log summary { cursor:pointer; }
-.raw-log pre { margin-top:8px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:210px; overflow:auto; }
-@media(max-width:1170px){
-  .filter-row:not(.secondary) { grid-template-columns:minmax(0,1fr) minmax(100px,.85fr) minmax(236px,1.4fr) auto; }
-  .filter-row:not(.secondary) .ant-picker { padding-inline:7px; }
+.monitor-panel {
+  background: var(--surface);
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  padding: 13px 15px;
 }
-@media(max-width:820px){
-  .monitor-panel { padding:16px; }
-  .column-labels { display:none; }
-  .record { grid-template-columns:minmax(0,1fr) auto; padding:14px 0; gap:10px; }
-  .origin { grid-area:1 / 1; }
-  .time { grid-area:1 / 2; text-align:right; }
-  .summary { grid-column:1/-1; }
-  .record .actions { justify-content:flex-end; gap:16px; }
-  .record .kind { justify-content:flex-start; display:flex; align-items:center; gap:8px; }
-  .filter-row:not(.secondary) { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .filter-row .ant-picker,.filter-buttons { grid-column:1/-1; }
-  .filter-row.secondary { grid-template-columns:1fr 1fr; }
-  .filter-buttons { justify-content:flex-start; }
-  .filter-buttons .ant-btn { padding-inline:3px; font-size:13px; }
+
+.panel-title,
+.panel-heading,
+.filter-buttons,
+.detail-actions,
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
 }
-@media(max-width:450px){
-  .filter-row { gap:8px; }
-  .filter-row > :nth-child(3):not(.ant-picker) { grid-column:1/-1; }
+
+.panel-title {
+  justify-content: space-between;
+  margin-bottom: 12px;
 }
-.detail-summary {
-  margin-bottom: 20px;
-  padding: 18px;
+
+.panel-title h2 {
+  font-size: 13.5px;
+  font-weight: 600;
+  margin: 0;
+}
+
+.panel-title small {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--text-muted);
+  margin-left: 7px;
+}
+
+.scope-note {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin: 0 0 10px;
+}
+
+.offline-watch-tip {
+  padding: 20px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.tab-badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 17px;
+  padding: 0 5px;
+  margin-left: 6px;
+  border-radius: 99px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.tab-right-btn {
+  margin-left: auto;
+}
+
+.sync-time {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.refresh-control {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.refresh-control .monitor-refresh {
+  border: 0;
+  border-radius: 0;
+  width: 28px;
+  height: 27px;
+}
+
+.refresh-settings {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 27px;
+  padding: 0 7px;
+  border: 0;
+  border-left: 1px solid var(--border-soft);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 10px;
+  cursor: pointer;
+}
+
+.refresh-settings:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.refresh-settings i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.refresh-settings .active {
+  background: var(--success);
+}
+
+.refresh-settings .paused {
+  background: var(--accent);
+}
+
+.refresh-popover {
+  width: 184px;
+  font-size: 12.5px;
+}
+
+.refresh-popover div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.refresh-popover small {
+  display: block;
+  margin-top: 7px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.filter-shortcuts {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.filter-shortcuts button {
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
   background: var(--surface-subtle);
+  border-radius: 6px;
+  height: 25px;
+  padding: 0 9px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.filter-shortcuts button:hover,
+.filter-shortcuts button[aria-pressed="true"] {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.filter-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1.25fr) minmax(110px, 0.9fr) minmax(220px, 1.7fr) auto;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 11px;
+}
+
+.filter-row > * {
+  min-width: 0;
+}
+
+.secondary {
+  grid-template-columns: 2fr 1fr 1fr auto;
+}
+
+.list-alert {
+  margin-bottom: 12px;
+}
+
+.record-list {
   border: 1px solid var(--border-soft);
-  border-radius: 12px;
-  scroll-margin-top: 16px;
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.record-row {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 80px 118px minmax(0, 1fr) 86px 76px 78px;
+  gap: 12px;
+  padding: 9px 12px;
+  font-size: 12px;
+}
+
+.record-row > div {
+  min-width: 0;
+}
+
+.column-labels {
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  padding-block: 7px;
+}
+
+.record {
+  cursor: pointer;
+  border-top: 1px solid var(--border-soft);
+  transition: background 120ms ease;
+}
+
+.record:hover,
+.record.active {
+  background: var(--surface-subtle);
+}
+
+.record strong,
+.record small {
+  display: block;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.record strong {
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.record small {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.time {
+  font-variant-numeric: tabular-nums;
+}
+
+.headline {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.service {
+  max-width: 34%;
+  flex: none;
+  color: var(--text-secondary);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 99px;
+  padding: 0 7px;
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.record .summary strong {
+  font-weight: 550;
+  font-size: 12.5px;
+}
+
+.kind {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+
+.kind-dot-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.kind-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.kind-dot-wrap.biz .kind-dot { background: var(--danger); }
+.kind-dot-wrap.technical .kind-dot { background: var(--success); }
+.kind-dot-wrap.other .kind-dot { background: var(--blue-text); }
+
+.esc-pill {
+  display: inline-block !important;
+  margin-top: 0 !important;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent) !important;
+  font-size: 10px !important;
+  line-height: 15px !important;
+}
+
+.failure {
+  color: var(--danger) !important;
+}
+
+.annot-pill {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.annot-pill.ok {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.annot-pill.bad {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.annot-muted {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.actions,
+.record-row.column-labels span:last-child {
+  justify-content: flex-end;
+  text-align: right;
+}
+
+.actions {
+  flex-wrap: nowrap;
+  gap: 10px;
+}
+
+.actions button {
+  padding: 2px 0;
+  color: var(--blue-text);
+  background: none;
+  border: 0;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.actions button:last-child {
+  color: var(--text-secondary);
+}
+
+.actions button:hover {
+  color: var(--accent);
+}
+
+.monitor-panel :deep(.ant-pagination) {
+  display: flex;
+  justify-content: flex-end;
+  margin: 14px 0 0;
+}
+
+.group-list {
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.group-row {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) 68px 124px 124px 72px;
+  gap: 10px;
+  padding: 8px 12px;
+  font-size: 12px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.group-row.column-labels {
+  border-top: 0;
+}
+
+.group-row button {
+  border: 0;
+  background: none;
+  cursor: pointer;
+  color: var(--blue-text);
+  text-align: right;
+}
+
+.group-row button:hover {
+  color: var(--accent);
+}
+
+.group-insight {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.detail-summary {
+  margin-bottom: 16px;
+  padding: 14px 16px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 10px;
 }
 
 .detail-title-row {
   display: flex;
-  gap: 12px;
+  gap: 10px;
   align-items: flex-start;
   justify-content: space-between;
 }
 
 .detail-source {
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
-.detail-title-row > div,.detail-source { min-width:0; overflow-wrap:anywhere; }
 .detail-title-row h2 {
-  overflow-wrap:anywhere;
-  margin: 5px 0 10px;
-  font-size: 20px;
-}
-
-.detail-summary > p {
-  color: var(--text-secondary);
-  line-height: 1.65;
+  margin: 3px 0 10px;
+  font-size: 16px;
+  font-weight: 600;
 }
 
 .detail-meta {
   display: grid;
-  margin: 0 0 8px;
+  margin: 0 0 10px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: 10px;
+  font-size: 12px;
 }
 
 .detail-meta dt,
 .report-fallback dt {
-  margin-bottom: 4px;
+  margin-bottom: 2px;
   color: var(--text-muted);
   font-size: 11px;
 }
@@ -862,13 +1520,14 @@ function scrollToLlm() {
 .detail-meta dd,
 .report-fallback dd {
   margin: 0;
+  color: var(--text-primary);
   overflow-wrap: anywhere;
 }
 
 .annotation-summary {
   display: flex;
-  padding-top: 12px;
-  gap: 10px;
+  padding-top: 10px;
+  gap: 8px;
   align-items: center;
   flex-wrap: wrap;
   border-top: 1px solid var(--border-soft);
@@ -881,86 +1540,106 @@ function scrollToLlm() {
 }
 
 .correct-answer {
-  margin: 12px 0 0 !important;
-  padding: 10px 12px;
-  background: var(--warning-soft);
-  border-radius: 8px;
+  margin: 10px 0 0 !important;
+  padding: 8px 10px;
+  background: var(--accent-soft);
+  border-radius: 7px;
+  font-size: 12px;
 }
 
-.annot-alert {
-  margin-bottom: 16px;
+.detail-actions {
+  margin-top: 12px;
+}
+
+.raw-log-box {
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--code-bg);
+  overflow: hidden;
+}
+
+.raw-log-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.raw-log-box pre {
+  margin: 0;
+  padding: 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 180px;
+  overflow: auto;
+}
+
+.snapshot-alert,
+.annot-alert,
+.llm-alert {
+  margin-bottom: 12px;
 }
 
 .annot-help {
-  margin: 8px 0 0;
+  margin: 6px 0 0;
   color: var(--text-muted);
   font-size: 12px;
 }
 
-
-
-.snapshot-alert {
-  margin-bottom: 16px;
-}
-
 .fallback-detail {
-  padding: 20px 0;
+  padding: 14px 0;
   border-bottom: 1px solid var(--border-soft);
 }
 
 .report-fallback {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-}
-
-.report-fallback > div:last-child {
-  grid-column: 1 / -1;
+  gap: 12px;
 }
 
 .llm-section {
-  margin-top: 24px;
-  padding: 20px;
+  margin-top: 16px;
+  padding: 14px 16px;
   background: var(--surface-subtle);
-  border: 1px solid var(--border-soft);
-  border-radius: 12px;
-  scroll-margin-top: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
 }
 
 .llm-heading {
   display: flex;
-  gap: 12px;
+  gap: 10px;
   align-items: flex-start;
   justify-content: space-between;
 }
 
 .section-eyebrow {
   color: var(--text-muted);
-  font-size: 11px;
-  letter-spacing: 0.06em;
+  font-size: 10.5px;
 }
 
 .llm-heading h3 {
-  margin: 5px 0 0;
-  font-size: 17px;
+  margin: 2px 0 0;
+  font-size: 14px;
 }
 
 .llm-description {
-  margin: 14px 0 16px;
+  margin: 10px 0 12px;
   color: var(--text-secondary);
   font-size: 12px;
-  line-height: 1.65;
-}
-
-.llm-alert {
-  margin-bottom: 12px;
+  line-height: 1.55;
 }
 
 .llm-result {
-  padding: 16px;
+  padding: 12px 14px;
   background: var(--surface);
   border: 1px solid var(--border-soft);
-  border-radius: 10px;
+  border-radius: 8px;
 }
 
 .llm-result-head {
@@ -971,71 +1650,48 @@ function scrollToLlm() {
 
 .llm-result h4 {
   margin: 0;
+  font-size: 13px;
 }
 
 .llm-root {
-  margin: 14px 0;
-  font-size: 16px;
-  line-height: 1.65;
+  margin: 10px 0;
+  font-size: 13.5px;
+  line-height: 1.6;
 }
 
 .llm-actions {
-  padding-left: 22px;
-  line-height: 1.8;
+  padding-left: 20px;
+  line-height: 1.7;
+  font-size: 12.5px;
 }
 
 .llm-note {
   color: var(--text-secondary);
   font-size: 12px;
-  line-height: 1.6;
 }
 
-@media (max-width: 640px) {
-  .detail-meta,
-  .report-fallback {
-    grid-template-columns: minmax(0, 1fr);
+@media (max-width: 960px) {
+  .filter-row:not(.secondary) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .report-fallback > div:last-child {
-    grid-column: auto;
+  .column-labels {
+    display: none;
   }
 
-  .llm-section {
-    padding: 16px;
+  .record-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 10px;
   }
 
-  .llm-heading {
-    flex-direction: column;
+  .summary {
+    grid-column: 1 / -1;
   }
 }
-.group-row { display:grid; align-items:center; grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) 46px 124px 124px 70px; gap:10px; padding:10px 12px; font-size:13px; border-bottom:1px solid var(--border-soft); overflow-wrap:anywhere; }
-.group-time { font-variant-numeric:tabular-nums; }
-.group-time small { display:none; }
-.group-row > :last-child { text-align:center; }
-.group-row button { border:none; background:none; cursor:pointer; color:var(--blue-text); }
-/* 同一页共用列宽。短列贴合最长值，日志与来源限制上限，多余空间等分到四处列间距。 */
-@supports (grid-template-columns:subgrid) {
-  @media (min-width:821px) {
-    .record-list,.group-list {
-      display:grid;
-      justify-content:space-between;
-      column-gap:clamp(14px,1.8vw,32px);
-    }
-    .record-list { grid-template-columns:max-content fit-content(20%) fit-content(54%) max-content max-content; }
-    .group-list { grid-template-columns:fit-content(28%) fit-content(25%) max-content max-content max-content max-content; }
-    .record-row,.group-row {
-      grid-column:1/-1;
-      grid-template-columns:subgrid;
-      column-gap:normal;
-    }
+
+@media (max-width: 620px) {
+  .sync-time {
+    display: none;
   }
-}
-@media(max-width:820px) {
-  .group-row { grid-template-columns:repeat(2,minmax(0,1fr)); }
-  .group-row.column-labels { display:none; }
-  .group-time { grid-column:1/-1; color:var(--text-secondary); }
-  .group-time small { display:inline; }
-  .group-row button:last-child { grid-area:2/2; }
-  .group-row button:last-child { text-align:left; padding:0; }
 }
 </style>

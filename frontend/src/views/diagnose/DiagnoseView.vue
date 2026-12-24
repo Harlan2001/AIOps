@@ -812,7 +812,7 @@ button:disabled{opacity:.55;cursor:default}
 .rating summary { cursor:pointer }
 .rating fieldset { display:flex; gap:12px; flex-wrap:wrap; border:0; padding:6px 0 }
 .rating select { background:#252525; color:#eee; padding:3px }
-.approval { border:1px solid #514330; background:linear-gradient(105deg,#231f19,#191919 65%); padding:14px 16px; margin-bottom:10px; font-size:13px; overflow-wrap:anywhere; max-height:28dvh; overflow:auto; }
+.approval { border:1px solid #395986; background:var(--surface); padding:14px 16px; margin-bottom:10px; font-size:13px; overflow-wrap:anywhere; max-height:28dvh; overflow:auto; }
 .approval p { color:var(--text-secondary); margin:4px 0; }
 .decision { display:flex; align-items:center; flex-wrap:wrap; gap:6px; margin-top:8px; }
 .decision span { flex:1 1 160px; }
@@ -919,11 +919,12 @@ button:disabled{opacity:.55;cursor:default}
 
 .composer {
   min-width: 0;
-  padding: 8px 12px 10px;
+  padding: 8px 11px 9px;
+  border-radius: 10px;
 }
 
 .composer:focus-within {
-  border-color: var(--border-strong);
+  border-color: var(--brand-border);
 }
 
 .composer :deep(.ant-input:not(.ant-input-status-error):is(:hover, :focus)) {
@@ -990,18 +991,29 @@ button:disabled{opacity:.55;cursor:default}
 :global(.diagnosis-policy-menu .ant-select-item-option-state) { color: var(--text-secondary); }
 .send-diagnosis {
   display: inline-grid;
-  width: 34px;
-  height: 34px;
+  width: 30px;
+  height: 30px;
   flex: none;
   padding: 0;
   place-items: center;
   line-height: 1;
+  border-radius: 8px;
+}
+
+.send-diagnosis:not(:disabled) {
+  background: var(--accent) !important;
+  border-color: var(--accent) !important;
+  color: #111111 !important;
+}
+
+.send-diagnosis:not(:disabled):hover {
+  background: var(--brand-hover) !important;
 }
 
 .send-arrow {
   display: block;
-  width: 24px;
-  height: 24px;
+  width: 20px;
+  height: 20px;
 }
 
 .composer-menu {
